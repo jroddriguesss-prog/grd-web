@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>GRD | Centro de Controle — Web</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topo">
+  <div class="marca">
+    <span class="sobre">CONTROLE DA QUALIDADE</span>
+    <strong>GRD | CENTRO DE CONTROLE</strong>
+    <span class="sub">Consulta web · somente leitura</span>
+  </div>
+  <div id="sessao" class="sessao" hidden>
+    <span id="quem"></span>
+    <button id="sair" class="secundario">Sair</button>
+  </div>
+</header>
+
+<main>
+  <section id="tela-login" class="cartao login">
+    <h1>Entrar</h1>
+    <p class="mudo">Use o mesmo usuário e senha do <b>GRD Nuvem</b>.</p>
+    <form id="form-login" autocomplete="on">
+      <label>Usuário<input id="usuario" name="username" autocomplete="username" placeholder="ex.: nome.sobrenome" required></label>
+      <label>Senha<input id="senha" name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" id="entrar">Entrar</button>
+      <p id="erro-login" class="erro" role="alert"></p>
+    </form>
+  </section>
+
+  <section id="tela-app" hidden>
+    <div class="faixa">
+      <nav class="abas" role="tablist">
+        <button class="aba ativa" data-aba="visao">Visão geral</button>
+        <button class="aba" data-aba="consulta">Central de consulta</button>
+        <button class="aba" data-aba="pendencias">Pendências</button>
+      </nav>
+      <div class="estado"><span id="carimbo" class="mudo"></span><button id="recarregar" class="secundario">Recarregar</button></div>
+    </div>
+    <p id="aviso" class="aviso" hidden></p>
+
+    <div id="aba-visao" class="painel"></div>
+
+    <div id="aba-consulta" class="painel" hidden>
+      <div class="filtros">
+        <input id="c-termo" type="search" placeholder="Pesquisar taxonomia, TAG, GRD ou comentário">
+        <select id="c-disc"><option value="">Todas as disciplinas</option><option>ELÉTRICA</option><option>INSTRUMENTAÇÃO</option></select>
+        <select id="c-status"><option value="">Todos os status</option><option>APROVADO</option><option>REPROVADO</option><option>EM ANÁLISE</option><option>REVISAR</option></select>
+      </div>
+      <p id="c-contagem" class="mudo"></p>
+      <div class="tabela-rolagem"><table id="c-tabela"></table></div>
+      <div class="paginas" id="c-paginas"></div>
+    </div>
+
+    <div id="aba-pendencias" class="painel" hidden>
+      <div class="filtros">
+        <input id="p-termo" type="search" placeholder="Pesquisar taxonomia, TAG, GRD ou comentário">
+        <select id="p-cat"><option value="">Todas as categorias</option></select>
+        <select id="p-disc"><option value="">Todas as disciplinas</option><option>ELÉTRICA</option><option>INSTRUMENTAÇÃO</option></select>
+      </div>
+      <p id="p-contagem" class="mudo"></p>
+      <div class="tabela-rolagem"><table id="p-tabela"></table></div>
+      <div class="paginas" id="p-paginas"></div>
+    </div>
+  </section>
+
+  <div id="carregando" class="carregando" hidden><div class="giro"></div><span id="carregando-txt">Carregando…</span></div>
+</main>
+
+<footer class="rodape">● NUVEM | CONSULTA DA BASE PUBLICADA | SOMENTE LEITURA</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
