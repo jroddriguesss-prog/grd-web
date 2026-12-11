@@ -102,6 +102,7 @@ function encerrarTela(limpar = true) {
 async function sair() {
   const s = sessao;
   sessao = null; base = null; pub = null; conversa = null; nuvemConversas = null;
+  fecharFiltroColuna(); estadoColunas.clear();
   encerrarTela();
   esquecerSessao();
   // Conta fora do aparelho: as notificações dela param de chegar aqui (voltam no próximo login).
@@ -111,6 +112,7 @@ async function sair() {
 
 function sairComMotivo(msg) {
   sessao = null; base = null; conversa = null; nuvemConversas = null;
+  fecharFiltroColuna(); estadoColunas.clear();
   encerrarTela(false);
   esquecerSessao();
   mostrarLogin(msg);
@@ -351,6 +353,7 @@ function irPara(area, opcoes = {}, modo = "novo") {
   // Confere a manutenção de novo (no máximo a cada minuto) sem atrasar a navegação.
   if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início", {}, "trocar"); } }); }
   const anterior = atual;
+  fecharFiltroColuna();
   // "Minha conta" (senha e pedidos) é de todo usuário; a área Configurações completa é do Administrador.
   if (area === "Minha conta") {
     if (disponivel("Configurações")) area = "Configurações";
@@ -850,13 +853,89 @@ function desenharVisao() {
 }
 
 // ---------- Tabelas paginadas com seleção e detalhe (como no app) ----------
+// Filtros de coluna no cabeçalho, estilo Excel, como no app (qt_tables.FilterHeader / FilterPopup):
+// ▾ (ou botão direito) abre a lista de valores com pesquisa, "(Selecionar tudo)", classificar e limpar;
+// clicar no título ordena (A → Z, Z → A, ordem original). Só ocultam linhas da exibição e valem por
+// tabela (área + colunas) enquanto o site está aberto: nova pesquisa mantém os filtros, como no Excel.
+// "Exportar filtro" leva exatamente as linhas visíveis, na ordem da tela.
+const VAZIOS = "(Vazios)";
+const MAX_VALORES = 3000;
+const estadoColunas = new Map();
+let filtroAberto = null;
+const textoCelula = (v) => String(v ?? "").trim() || VAZIOS;
+function colunasDe(cab) {
+  const chave = atual + "\u0001" + cab.join("\u0001");
+  let e = estadoColunas.get(chave);
+  if (!e) estadoColunas.set(chave, (e = { area: atual, filtros: new Map(), ordem: null }));
+  return e;
+}
+// "Limpar filtros" da tela também limpa os filtros e a ordem das colunas (qt_pages.QueryPage.clear).
+function limparColunas(area = atual) {
+  for (const [k, e] of estadoColunas) if (e.area === area) estadoColunas.delete(k);
+}
+function passaColunas(est, linha, pular = -1) {
+  for (const [c, permitidos] of est.filtros) if (c !== pular && !permitidos.has(linha[c] ?? VAZIOS)) return false;
+  return true;
+}
+// Ordem dos valores (qt_tables.sortable): números pelo valor, datas dd/mm/aaaa pela data, textos em ordem
+// natural (sem distinguir maiúsculas e acentos); vazios sempre no fim, como no Excel.
+const COLADOR = new Intl.Collator("pt-BR", { numeric: true, sensitivity: "base" });
+const RE_DATA_BR = /^(\d{2})\/(\d{2})\/(\d{4})(?: (\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+const RE_NUM_BR = /^-?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?%?$/;
+function chaveOrdem(t) {
+  if (t === VAZIOS) return [3, 0];
+  const m = RE_DATA_BR.exec(t);
+  if (m) return [1, m[3] + m[2] + m[1] + (m[4] ?? "00") + (m[5] ?? "00") + (m[6] ?? "00")];
+  if (RE_NUM_BR.test(t)) return [0, Number(t.replace(/\./g, "").replace(",", ".").replace("%", ""))];
+  return [2, t];
+}
+function compararOrdem(a, b, desc = false) {
+  if (a[0] === 3 || b[0] === 3) return a[0] === b[0] ? 0 : a[0] === 3 ? 1 : -1;
+  const r = a[0] !== b[0] ? a[0] - b[0] : a[0] === 2 ? COLADOR.compare(a[1], b[1]) : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0;
+  return desc ? -r : r;
+}
+const ordenarValores = (vs) => vs.map((v) => [v, chaveOrdem(v)]).sort((a, b) => compararOrdem(a[1], b[1])).map((x) => x[0]);
+
 function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar) {
-  const total = Math.max(1, Math.ceil(linhas.length / POR_PAGINA));
+  fecharFiltroColuna();
+  const est = colunasDe(cab);
+  // Textos de todas as linhas só quando há filtro, ordem ou lista de valores aberta: sem custo no padrão.
+  let textos = null;
+  const textosDe = () => textos || (textos = linhas.map((x) => celulas(x).map((c) => textoCelula(c[0]))));
+  let vis = linhas;
+  if (est.filtros.size || est.ordem) {
+    const t = textosDe();
+    let idx = [...linhas.keys()];
+    if (est.filtros.size) idx = idx.filter((i) => passaColunas(est, t[i]));
+    if (est.ordem) {
+      const { col, desc } = est.ordem, ch = [];
+      for (const i of idx) ch[i] = chaveOrdem(t[i][col] ?? VAZIOS);
+      idx.sort((a, b) => compararOrdem(ch[a], ch[b], desc));
+    }
+    vis = idx.map((i) => linhas[i]);
+  }
+  const total = Math.max(1, Math.ceil(vis.length / POR_PAGINA));
   const p = Math.min(pagina, total - 1);
-  const fatia = linhas.slice(p * POR_PAGINA, (p + 1) * POR_PAGINA);
+  const fatia = vis.slice(p * POR_PAGINA, (p + 1) * POR_PAGINA);
   const caixa = $("caixa");
-  caixa.innerHTML = `<table><thead><tr>${cab.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${fatia.map((x, i) =>
+  const dica = "Clique para ordenar (A → Z, Z → A, ordem original) • ▾ ou botão direito para filtrar, como no Excel";
+  caixa.innerHTML = `<table><thead><tr>${cab.map((h, i) => {
+    const on = est.filtros.has(i), ord = est.ordem?.col === i ? (est.ordem.desc ? "↓" : "↑") : "";
+    return `<th class="th-col" data-col="${i}" title="${dica}"><span class="th-cab"><span class="th-rot">${esc(h)}</span>${ord ? `<span class="th-ord">${ord}</span>` : ""}`
+      + `<button type="button" class="th-filtro${on ? " on" : ""}" title="${on ? "Filtro ativo nesta coluna" : "Filtrar esta coluna"}" aria-label="Filtrar a coluna ${esc(h)}">${on ? "▼" : "▾"}</button></span></th>`;
+  }).join("")}</tr></thead><tbody>${fatia.map((x, i) =>
     `<tr data-i="${i}">${celulas(x).map(([v, st]) => `<td${st ? classeStatus(v) : ""} title="${esc(v)}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  caixa.querySelectorAll("th.th-col").forEach((th) => {
+    const c = Number(th.dataset.col), botao = th.querySelector(".th-filtro");
+    const abrir = () => abrirFiltroColuna(botao, c, cab, est, textosDe, aoMudar);
+    botao.onclick = (e) => { e.stopPropagation(); if (filtroAberto?.botao === botao) fecharFiltroColuna(); else abrir(); };
+    th.oncontextmenu = (e) => { e.preventDefault(); abrir(); };
+    th.onclick = () => {
+      const o = est.ordem;
+      est.ordem = o?.col !== c ? { col: c, desc: false } : !o.desc ? { col: c, desc: true } : null;
+      aoMudar(0);
+    };
+  });
   caixa.querySelectorAll("tbody tr").forEach((tr) => (tr.onclick = () => {
     caixa.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel"));
     tr.classList.add("sel");
@@ -864,13 +943,110 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar) {
   }));
   $("paginas").innerHTML = total > 1 ? `<button class="btn" ${p === 0 ? "disabled" : ""} data-p="${p - 1}">Anterior</button><span class="mudo">Página ${p + 1} de ${total}</span><button class="btn" ${p >= total - 1 ? "disabled" : ""} data-p="${p + 1}">Próxima</button>` : "";
   $("paginas").querySelectorAll("button").forEach((b) => (b.onclick = () => aoMudar(Number(b.dataset.p))));
+  infoColunas(est, vis.length, linhas.length, aoMudar);
   const exp = $("exportar");
   if (exp) {
     exp.hidden = !podeExportar();
-    exp.disabled = !linhas.length;
-    exp.onclick = () => exportarCSV(exp.dataset.nome || "GRD", cab, linhas, (x) => celulas(x).map((c) => c[0]));
+    exp.disabled = !vis.length;
+    exp.onclick = () => exportarCSV(exp.dataset.nome || "GRD", cab, vis, (x) => celulas(x).map((c) => c[0]));
   }
   aoSelecionar(null);
+}
+// Ao lado da contagem da tela: quantas linhas o filtro de coluna deixa visíveis e o botão para limpar.
+function infoColunas(est, visiveis, total, aoMudar) {
+  const ct = $("contagem");
+  if (!ct) return;
+  let info = $("contagem-col");
+  if (!info) { info = document.createElement("span"); info.id = "contagem-col"; info.className = "contagem-col"; ct.after(info); }
+  info.hidden = !est.filtros.size;
+  info.innerHTML = est.filtros.size ? `• Filtro de coluna: <b>${fmt(visiveis)}</b> de ${fmt(total)}<button type="button" class="btn mini" id="limpar-colunas">Limpar filtros de coluna</button>` : "";
+  if (est.filtros.size) $("limpar-colunas").onclick = () => { est.filtros.clear(); aoMudar(0); };
+}
+
+// Lista de valores de uma coluna (qt_tables.FilterPopup), com os valores das linhas que passam
+// pelos DEMAIS filtros, como no Excel.
+function fecharFiltroColuna() {
+  if (!filtroAberto) return;
+  filtroAberto.el.remove();
+  filtroAberto = null;
+}
+document.addEventListener("pointerdown", (e) => {
+  if (filtroAberto && !filtroAberto.el.contains(e.target) && !e.target.closest?.(".th-filtro")) fecharFiltroColuna();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !filtroAberto) return;
+  const b = filtroAberto.botao;
+  fecharFiltroColuna(); b?.focus();
+});
+function abrirFiltroColuna(botao, col, cab, est, textosDe, aoMudar) {
+  fecharFiltroColuna();
+  const vistos = new Set();
+  for (const linha of textosDe()) if (passaColunas(est, linha, col)) vistos.add(linha[col] ?? VAZIOS);
+  const valores = ordenarValores([...vistos]), dobrados = valores.map(dobrar);
+  const filtroAtual = est.filtros.get(col);
+  const marcado = new Map(valores.map((v) => [v, !filtroAtual || filtroAtual.has(v)]));
+  const el = document.createElement("div");
+  el.className = "filtro-col";
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-label", "Filtro da coluna " + cab[col]);
+  el.innerHTML = `<div class="fc-titulo">${esc(cab[col])}</div>
+    <div class="fc-ordem"><button type="button" class="btn" data-ordem="asc">Classificar A → Z</button><button type="button" class="btn" data-ordem="desc">Z → A</button></div>
+    <input type="search" class="fc-busca" placeholder="Pesquisar valores" aria-label="Pesquisar valores">
+    <label class="fc-tudo"><input type="checkbox">(Selecionar tudo)</label>
+    <div class="fc-lista"></div>
+    <div class="fc-nota mudo"></div>
+    <div class="fc-botoes"><button type="button" class="btn" data-acao="limpar"${filtroAtual ? "" : " disabled"}>Limpar filtro</button><span class="esp"></span><button type="button" class="btn" data-acao="cancelar">Cancelar</button><button type="button" class="btn primario" data-acao="aplicar">Aplicar</button></div>`;
+  document.body.appendChild(el);
+  filtroAberto = { el, botao };
+  const busca = el.querySelector(".fc-busca"), tudo = el.querySelector(".fc-tudo input"), lista = el.querySelector(".fc-lista");
+  const nota = el.querySelector(".fc-nota"), ok = el.querySelector('[data-acao="aplicar"]');
+  let mostrados = valores;
+  const pesquisando = () => !!busca.value.trim();
+  const sincronizar = () => {
+    const on = mostrados.reduce((n, v) => n + (marcado.get(v) ? 1 : 0), 0);
+    tudo.checked = mostrados.length > 0 && on === mostrados.length;
+    tudo.indeterminate = on > 0 && on < mostrados.length;
+    // Com pesquisa digitada, Aplicar vale só para os valores encontrados (como no Excel).
+    ok.disabled = !(pesquisando() ? on : [...marcado.values()].some(Boolean));
+  };
+  const desenhar = () => {
+    const q = dobrar(busca.value.trim());
+    mostrados = q ? valores.filter((_, i) => dobrados[i].includes(q)) : valores;
+    lista.innerHTML = mostrados.slice(0, MAX_VALORES).map((v, i) => `<label class="fc-item" title="${esc(v)}"><input type="checkbox" data-i="${i}"${marcado.get(v) ? " checked" : ""}><span>${esc(v)}</span></label>`).join("");
+    nota.textContent = mostrados.length > MAX_VALORES ? `Mostrando ${fmt(MAX_VALORES)} de ${fmt(mostrados.length)} valores; use a pesquisa.` : `${fmt(mostrados.length)} valor(es)`;
+    sincronizar();
+  };
+  lista.addEventListener("change", (e) => {
+    const i = Number(e.target.dataset.i);
+    if (Number.isInteger(i)) { marcado.set(mostrados[i], e.target.checked); sincronizar(); }
+  });
+  tudo.addEventListener("change", () => {
+    const v = !mostrados.every((x) => marcado.get(x));
+    for (const x of mostrados) marcado.set(x, v);
+    lista.querySelectorAll("input").forEach((cb) => (cb.checked = v));
+    sincronizar();
+  });
+  const aplicar = () => {
+    const escolhidos = (pesquisando() ? mostrados : valores).filter((v) => marcado.get(v));
+    if (!escolhidos.length) return;
+    if (escolhidos.length === valores.length) est.filtros.delete(col); else est.filtros.set(col, new Set(escolhidos));
+    fecharFiltroColuna(); aoMudar(0);
+  };
+  let atraso;
+  busca.addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(desenhar, 150); });
+  busca.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(atraso); desenhar(); aplicar(); } });
+  ok.onclick = aplicar;
+  el.querySelector('[data-acao="cancelar"]').onclick = () => { fecharFiltroColuna(); botao.focus(); };
+  el.querySelector('[data-acao="limpar"]').onclick = () => { est.filtros.delete(col); fecharFiltroColuna(); aoMudar(0); };
+  el.querySelectorAll("[data-ordem]").forEach((b) => (b.onclick = () => { est.ordem = { col, desc: b.dataset.ordem === "desc" }; fecharFiltroColuna(); aoMudar(0); }));
+  desenhar();
+  // Celular: painel no rodapé da tela (CSS). Computador: logo abaixo do ▾, dentro da janela.
+  if (!matchMedia("(max-width: 560px)").matches) {
+    const r = botao.getBoundingClientRect(), larg = el.offsetWidth, alt = el.offsetHeight;
+    el.style.left = Math.max(8, Math.min(r.right - larg, innerWidth - larg - 8)) + "px";
+    el.style.top = Math.max(8, r.bottom + 4 + alt > innerHeight - 8 ? innerHeight - alt - 8 : r.bottom + 4) + "px";
+  }
+  if (!matchMedia("(pointer: coarse)").matches) busca.focus();
 }
 
 // Exportação: arquivo CSV que o Excel abre direto (UTF-8 com BOM, separador ";").
@@ -984,7 +1160,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
   $("c-ultrev").addEventListener("change", () => { if ($("c-ultrev").checked) $("c-ultenvio").checked = false; aplicar(0); });
   $("c-ultenvio").addEventListener("change", () => { if ($("c-ultenvio").checked) $("c-ultrev").checked = false; aplicar(0); });
   $("c-ir").onclick = () => aplicar(0);
-  $("c-limpar").onclick = () => desenharConsulta();
+  $("c-limpar").onclick = () => { limparColunas(); desenharConsulta(); };
   $("c-conferencia").onclick = () => escolhido && abrirConferencia(caminhoFonte(escolhido));
   $("c-pasta").onclick = () => escolhido && abrirPastaOriginal(escolhido);
   $("c-copiar").onclick = () => escolhido && copiar(escolhido.raw[0], "Taxonomia copiada");
@@ -1023,7 +1199,7 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
   $("p-termo").addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(() => aplicar(0), 250); });
   ["p-cat", "p-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   $("p-ir").onclick = () => aplicar(0);
-  $("p-limpar").onclick = () => desenharPendencias();
+  $("p-limpar").onclick = () => { limparColunas(); desenharPendencias(); };
   aplicar(0);
 }
 
@@ -1070,7 +1246,7 @@ function desenharSigem({ estado = "Todos" } = {}) {
   };
   ["s-estado", "s-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   comAtraso($("s-termo"), () => aplicar(0));
-  $("s-limpar").onclick = () => desenharSigem();
+  $("s-limpar").onclick = () => { limparColunas(); desenharSigem(); };
   $("conteudo").querySelectorAll("[data-filtro]").forEach((el) => (el.onclick = () => {
     const v = el.dataset.filtro.split("|")[1];
     $("s-estado").value = $("s-estado").value === v ? "Todos" : v; aplicar(0);
@@ -1255,7 +1431,7 @@ function desenharAuditoria({ severidade = "Todas" } = {}) {
     });
     ["a-sev", "a-cat", "a-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
     comAtraso($("a-termo"), () => aplicar(0));
-    $("a-limpar").onclick = () => { ["a-sev", "a-cat", "a-disc"].forEach((id) => ($(id).value = "Todas")); $("a-termo").value = ""; aplicar(0); };
+    $("a-limpar").onclick = () => { limparColunas(); ["a-sev", "a-cat", "a-disc"].forEach((id) => ($(id).value = "Todas")); $("a-termo").value = ""; aplicar(0); };
     ligarConteudo();
     aplicar(0);
   });
@@ -1337,7 +1513,7 @@ function desenharIndicadores() {
     aba = b.dataset.aba; $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); aplicar(0);
   }));
   ["i-esc", "i-per"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
-  $("i-limpar").onclick = () => { $("i-esc").value = "Geral"; $("i-per").value = "Últimos 30 dias"; aplicar(0); };
+  $("i-limpar").onclick = () => { limparColunas(); $("i-esc").value = "Geral"; $("i-per").value = "Últimos 30 dias"; aplicar(0); };
   ligarConteudo();
   aplicar(0);
 }
