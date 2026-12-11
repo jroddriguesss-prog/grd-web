@@ -1,8 +1,8 @@
 // App instalável do GRD: o app É o site. Sempre busca a versão publicada (rede primeiro);
 // a cópia local só serve para abrir a tela quando não há internet.
 // Dados da nuvem (Supabase) nunca passam por aqui nem ficam guardados no aparelho.
-const VERSAO = "grd-app-2026-12-11g";
-const ARQUIVOS = ["./", "index.html", "style.css", "app.js", "assistente.js", "tutorial.js", "esquema.js", "config.js",
+const VERSAO = "grd-app-2026-12-11h";
+const ARQUIVOS = ["./", "index.html", "style.css", "app.js", "assistente.js", "tutorial.js", "esquema.js", "config.js", "eletrico.js",
   "fundo.jpg", "manifest.json", "icone-192.png", "icone-512.png", "icone-maskable.png", "icone-apple.png", "favicon.ico"];
 
 self.addEventListener("install", (e) => {

@@ -8,7 +8,8 @@ import * as Assist from "./assistente.js";
 const $ = (id) => document.getElementById(id);
 const POR_PAGINA = 200;
 const CHAVE_SESSAO = "grd-web-sessao";
-const COR = { amber: "#F5A524", gold: "#FB923C", green: "#4ADE80", red: "#F87171", blue: "#60A5FA", muted: "#A3ABB6" };
+// Cores do tema (variáveis do style.css): seguem o tema claro/escuro sem redesenhar. Só em contexto CSS (style=...).
+const COR = { amber: "var(--amber)", gold: "var(--orange)", green: "var(--green)", red: "var(--red)", blue: "var(--blue)", muted: "var(--muted)" };
 let sessao = null;   // {access, refresh, expira, usuario, papel, areas}
 let base = null;     // Management decodificado
 let execucoes = [];  // histórico de execuções (tendência)
@@ -184,12 +185,16 @@ const dobrar = (s) => String(s ?? "").normalize("NFKD").replace(/[̀-ͯ]/g, "").
 const quando = (iso) => (iso ? String(iso).replace("T", " ").slice(0, 19) : "—");
 const quandoLocal = (iso) => (iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—");
 const classeStatus = (s) => { const k = String(s || "").split(" ")[0]; return k ? ` class="c-${esc(k)}"` : ""; };
-const grdTxt = (g) => String(g ?? "");
+// Número da GRD como o app mostra (gestao.grd_display): só dígitos → 5 dígitos (21 → 00021).
+const grdTxt = (g) => { const s = chaveGrd(g); return /^\d+$/.test(s) ? s.padStart(5, "0") : s; };
 
 function carregando(msg) {
   $("carregando-txt").textContent = msg || "";
   $("carregando").hidden = !msg;
 }
+// Efeito de carregamento "quantum" (13 partículas em órbita, CSS puro: .quantum em style.css).
+const QUANTUM = `<div class="quantum" aria-hidden="true">${"<i></i>".repeat(13)}</div>`;
+const esperando = (txt) => `<div class="superficie espera">${QUANTUM}<span>${txt}</span></div>`;
 function aviso(msg, ms = 4500) {
   const d = document.createElement("div");
   d.className = "aviso"; d.textContent = msg;
@@ -227,6 +232,8 @@ const ICONES = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   folder: '<path d="M3 20V5h7l2 3h9v12z"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><circle cx="12" cy="17.3" r=".6"/>',
+  sol: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/>',
+  lua: '<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/>',
 };
 const ico = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONES[n] || '<rect x="4" y="4" width="16" height="16" rx="1"/>'}</svg>`;
 
@@ -354,6 +361,7 @@ function irPara(area, opcoes = {}, modo = "novo") {
   if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início", {}, "trocar"); } }); }
   const anterior = atual;
   fecharFiltroColuna();
+  entradaPendente = Date.now();   // a área que abrir agora anima a entrada (ver "Entrada animada")
   // "Minha conta" (senha e pedidos) é de todo usuário; a área Configurações completa é do Administrador.
   if (area === "Minha conta") {
     if (disponivel("Configurações")) area = "Configurações";
@@ -396,6 +404,78 @@ function irPara(area, opcoes = {}, modo = "novo") {
   registrarPasso(area, opcoes, modo, anterior);
 }
 
+// ---------------- Entrada animada do conteúdo ----------------
+// Como o AnimatedContent (React Bits) pedido: cada bloco da tela sobe 100 px e aparece, um depois do outro
+// (0,08 s entre eles), em 0,8 s com desaceleração forte (power3.out). O que está abaixo da dobra anima ao
+// passar de 90% da altura da janela (limiar 0,1), uma vez só. Vale ao abrir uma área e na tela de acesso;
+// filtros, páginas da tabela e o tutorial não repetem a animação. Com "reduzir movimento" no sistema, nada anima.
+const ENTRADA = { distancia: 100, duracao: 800, intervalo: 80, limiar: 0.1, curva: "cubic-bezier(.165,.84,.44,1)", maxFila: 15 };
+const GRADES_ENTRADA = ".grade-cartoes,.grade-3,.tiles,.quadro,.manut-grade,.catalogo";
+const menosMovimento = matchMedia("(prefers-reduced-motion: reduce)");
+let entradaPendente = 0, entradaObs = null;
+const entradaAnims = new Set();
+function terminarEntrada() {
+  entradaObs?.disconnect();
+  entradaObs = null;
+  for (const a of entradaAnims) a.finish();
+  entradaAnims.clear();
+  document.querySelectorAll("[data-entrada]").forEach((el) => { el.style.removeProperty("opacity"); delete el.dataset.entrada; });
+}
+function animarEntrada(alvos) {
+  terminarEntrada();
+  // Aba em segundo plano (ninguém vendo), "reduzir movimento" ou tutorial aberto: mostra direto.
+  if (document.hidden || menosMovimento.matches || document.querySelector(".tour") || !alvos.length || !("IntersectionObserver" in window)) return;
+  alvos.forEach((el) => { el.dataset.entrada = ""; el.style.opacity = "0"; });
+  const obs = new IntersectionObserver((itens) => {
+    itens.filter((i) => i.isIntersecting).map((i) => i.target)
+      .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+      .forEach((el, i) => {
+        obs.unobserve(el);
+        const a = el.animate([{ opacity: 0, transform: `translateY(${ENTRADA.distancia}px)` }, { opacity: 1, transform: "none" }],
+          { duration: ENTRADA.duracao, delay: Math.min(i, ENTRADA.maxFila) * ENTRADA.intervalo, easing: ENTRADA.curva, fill: "backwards" });
+        el.style.removeProperty("opacity");
+        delete el.dataset.entrada;
+        entradaAnims.add(a);
+        a.onfinish = a.oncancel = () => entradaAnims.delete(a);
+      });
+  }, { rootMargin: `0px 0px -${ENTRADA.limiar * 100}% 0px` });
+  entradaObs = obs;
+  alvos.forEach((el) => obs.observe(el));
+  // Rede de segurança: se o navegador não avisar a tempo, o que já está na tela aparece assim mesmo.
+  setTimeout(() => {
+    if (obs !== entradaObs) return;
+    for (const el of alvos) {
+      if (!el.isConnected || !("entrada" in el.dataset)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top < innerHeight * (1 - ENTRADA.limiar) && r.bottom > 0) { obs.unobserve(el); el.style.removeProperty("opacity"); delete el.dataset.entrada; }
+    }
+  }, 2500);
+}
+// Blocos da tela: filhos diretos da página; grades de cartões, módulos e quadros entram cartão a cartão.
+function blocosDeEntrada(pagina) {
+  const out = [];
+  const visitar = (el) => {
+    for (const f of el.children) {
+      if (f.matches(GRADES_ENTRADA) || getComputedStyle(f).display === "contents") visitar(f);
+      else if (f.getClientRects().length) out.push(f);
+    }
+  };
+  visitar(pagina);
+  return out;
+}
+// A área recém-aberta anima quando termina de desenhar (as que buscam dados desenham depois).
+new MutationObserver(() => {
+  const pag = $("conteudo").querySelector(":scope > .pagina");
+  if (!pag || !entradaPendente || Date.now() - entradaPendente > 20000) return;
+  entradaPendente = 0;
+  animarEntrada(blocosDeEntrada(pag));
+}).observe($("conteudo"), { childList: true });
+// O tutorial mede as posições na tela: a entrada termina na hora antes de ele destacar o primeiro passo.
+function abrirTutorial(opcoes) {
+  iniciarTutorial(irTutorial, opcoes);
+  if (document.querySelector(".tour")) terminarEntrada();
+}
+
 // ---------------- Telas ----------------
 function mostrarLogin(msg = "") {
   $("tela-app").hidden = true;
@@ -417,8 +497,29 @@ function alertaLogin(msg) {
   a.classList.toggle("bloqueio", /tentativas|aguarde/i.test(msg || ""));
 }
 
+// Logotipo elétrico (eletrico.js): o chip e os pinos do emblema viram fios de energia. É só enfeite: sem
+// WebGL2, ou se o arquivo não carregar, o emblema fica como sempre foi.
+const CHIP_EMBLEMA = "M71 44H185A27 27 0 0 1 212 71V185A27 27 0 0 1 185 212H71A27 27 0 0 1 44 185V71A27 27 0 0 1 71 44Z";
+function logoEletrico(svg, opcoes = {}) {
+  if (!svg || svg.dataset.eletrico) return;
+  svg.dataset.eletrico = "1";
+  const mascara = {
+    largura: 256, altura: 256,
+    desenhar(ctx) {
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      const chip = new Path2D(CHIP_EMBLEMA);
+      ctx.fill(chip);
+      ctx.stroke(chip);
+      const pinos = svg.querySelector("g path")?.getAttribute("d");
+      if (pinos) ctx.stroke(new Path2D(pinos));
+    },
+  };
+  import("./eletrico.js").then(({ eletrizar }) => eletrizar(svg, mascara, opcoes)).catch((e) => console.warn("Logotipo elétrico:", e));
+}
+
 // Abertura animada, igual à do app: 3 s de entrada letra a letra, 3 s parada, 2 s saindo.
-const LINHAS_BV = [[["BEM VINDO AO", "greeting"]], [["CENTRO DE CONTROLE", "title"]], [["DE", "connector"], ["GRD", "hero"]], [["CONSAG-UDA", "signature"]]];
+const LINHAS_BV =[[["BEM VINDO AO", "greeting"]], [["CENTRO DE CONTROLE", "title"]], [["DE", "connector"], ["GRD", "hero"]], [["CONSAG-UDA", "signature"]]];
 let bvIniciada = false;
 function abrirBoasVindas() {
   if (bvIniciada) return;
@@ -438,8 +539,10 @@ function abrirBoasVindas() {
   ajustar();
   addEventListener("resize", ajustar);
   setTimeout(() => bv.classList.add("sai"), 6000);
-  setTimeout(() => { bv.hidden = true; $("login-estatico").classList.add("on"); }, 8000);
+  setTimeout(() => { bv.hidden = true; $("login-estatico").classList.add("on"); logoEletrico($("login-estatico").querySelector(".emblema-heroi"), { margem: 34 }); }, 8000);
+  logoEletrico(document.querySelector(".login-mast .emblema"), { margem: 18, arcos: 0.6 });
   document.querySelectorAll(".check-l").forEach((l, i) => setTimeout(() => l.classList.add("on"), 400 + 500 * i));
+  animarEntrada([...$("form-login").children].filter((el) => el.getClientRects().length));
 }
 
 const OLHO = (cortado) => `<svg viewBox="0 0 36 36"><path d="M4 18Q18 3 32 18Q18 33 4 18Z"/><circle cx="18" cy="18" r="5"/>${cortado ? '<path d="M7 29L29 7"/>' : ""}</svg>`;
@@ -477,7 +580,7 @@ function mostrarApp() {
   iniciarAlertas();
   conferirNotificacoes();
   abrirDestinoNotif();
-  setTimeout(() => iniciarTutorial(irTutorial, { automatico: true }), 400);
+  setTimeout(() => abrirTutorial({ automatico: true }), 400);
 }
 // O tutorial troca de área sem empilhar passos no Voltar.
 const irTutorial = (area, opcoes) => irPara(area, opcoes, "trocar");
@@ -497,18 +600,18 @@ function rosca(linhas, modo, campoFiltro = "") {
   const total = linhas.reduce((s, [, v]) => s + v, 0);
   const r = 80, cx = 95, cy = 95, circ = 2 * Math.PI * r;
   let ini = 0;
-  const filt = (n, valor) => (campoFiltro ? ` data-filtro="${campoFiltro}|${esc(valor || n)}" style="cursor:pointer"` : "");
+  const filt = (n, valor) => (campoFiltro ? ` data-filtro="${campoFiltro}|${esc(valor || n)}"` : "");
   const sel = (n, valor) => campoFiltro && filtro[campoFiltro] === (valor || n);
   const arcos = total ? linhas.map(([n, v, c, valor]) => {
     const tam = circ * v / total;
-    const a = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="${sel(n, valor) ? 22 : 18}" stroke-dasharray="${tam} ${circ - tam}" stroke-dashoffset="${-ini}" transform="rotate(-90 ${cx} ${cy})"${filt(n, valor)}><title>${esc(n)}: ${fmt(v)} (${pct(v, total)})${campoFiltro ? " — clique para filtrar" : ""}</title></circle>`;
+    const a = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${c}" stroke-width="${sel(n, valor) ? 22 : 18}" stroke-dasharray="${tam} ${circ - tam}" stroke-dashoffset="${-ini}" transform="rotate(-90 ${cx} ${cy})"${filt(n, valor)}><title>${esc(n)}: ${fmt(v)} (${pct(v, total)})${campoFiltro ? " — clique para filtrar" : ""}</title></circle>`;
     ini += tam; return a;
   }).join("") : "";
   const centro = modo === "approved" ? pct(linhas[0][1], total) : fmt(total);
   const rot = modo === "approved" ? "APROVAÇÃO" : modo === "delivery" ? "APROVADOS" : "OCORRÊNCIAS";
-  return `<div class="rosca"><svg viewBox="0 0 190 190"><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#2A2F37" stroke-width="18"/>${arcos}
-    <text x="${cx}" y="${cy + 2}" text-anchor="middle" fill="#ECEFF3" font-size="26" font-weight="700">${centro}</text>
-    <text x="${cx}" y="${cy + 24}" text-anchor="middle" fill="#A3ABB6" font-size="10">${rot}</text></svg>
+  return `<div class="rosca"><svg viewBox="0 0 190 190"><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:var(--trilho)" stroke-width="18"/>${arcos}
+    <text x="${cx}" y="${cy + 2}" text-anchor="middle" style="fill:var(--text)" font-size="26" font-weight="700">${centro}</text>
+    <text x="${cx}" y="${cy + 24}" text-anchor="middle" style="fill:var(--muted)" font-size="10">${rot}</text></svg>
     <div class="leg">${linhas.map(([n, v, c, valor]) => `<div class="it${sel(n, valor) ? " sel" : ""}"${filt(n, valor)}${campoFiltro ? ' title="Clique para filtrar"' : ""}><span class="q" style="background:${c}"></span><b>${esc(n)}</b><span class="mudo">${fmt(v)}  |  ${pct(v, total)}</span></div>`).join("")}</div></div>`;
 }
 
@@ -532,12 +635,12 @@ function tendencia() {
   const pts = dados.map(([d, v], i) => [dados.length === 1 ? (l + rr) / 2 : l + (rr - l) * i / (dados.length - 1), hi !== lo ? b - (v - lo) / sp * (b - t) : (t + b) / 2, d, v]);
   const linha = pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
   return `<svg class="tend" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F5A524" stop-opacity=".19"/><stop offset="1" stop-color="#F5A524" stop-opacity="0"/></linearGradient></defs>
-    ${[t, (t + b) / 2, b].map((y) => `<line x1="${l}" x2="${rr}" y1="${y}" y2="${y}" stroke="#2C3139" stroke-dasharray="4 4"/>`).join("")}
-    ${pts.length > 1 ? `<polygon points="${pts[0][0]},${b} ${linha} ${pts[pts.length - 1][0]},${b}" fill="url(#g)"/><polyline points="${linha}" fill="none" stroke="#F5A524" stroke-width="2"/>` : ""}
-    ${pts.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="#F5A524"><title>${p[2]}: ${fmt(p[3])}</title></circle>`).join("")}
-    <text x="${l}" y="${H - 6}" fill="#A3ABB6" font-size="11">${dados[0][0].slice(0, 10)}</text>
-    <text x="${rr}" y="${H - 6}" fill="#A3ABB6" font-size="11" text-anchor="end">${dados[dados.length - 1][0].slice(0, 10)}</text></svg>`;
+    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--amber);stop-opacity:.19"/><stop offset="1" style="stop-color:var(--amber);stop-opacity:0"/></linearGradient></defs>
+    ${[t, (t + b) / 2, b].map((y) => `<line x1="${l}" x2="${rr}" y1="${y}" y2="${y}" style="stroke:var(--line)" stroke-dasharray="4 4"/>`).join("")}
+    ${pts.length > 1 ? `<polygon points="${pts[0][0]},${b} ${linha} ${pts[pts.length - 1][0]},${b}" fill="url(#g)"/><polyline points="${linha}" fill="none" style="stroke:var(--amber)" stroke-width="2"/>` : ""}
+    ${pts.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="3.5" style="fill:var(--amber)"><title>${p[2]}: ${fmt(p[3])}</title></circle>`).join("")}
+    <text x="${l}" y="${H - 6}" style="fill:var(--muted)" font-size="11">${dados[0][0].slice(0, 10)}</text>
+    <text x="${rr}" y="${H - 6}" style="fill:var(--muted)" font-size="11" text-anchor="end">${dados[dados.length - 1][0].slice(0, 10)}</text></svg>`;
 }
 
 function desenharInicio() {
@@ -656,6 +759,11 @@ function dataUltimoEgrdt(r) {
 }
 const complementos = (r, status) => [r.extra?.pre?.text ?? SEM_FONTE, dataUltimoEgrdt(r), r.extra?.egrdt?.text ?? SEM_FONTE, recusado(status) ? (r.extra?.refusal?.text ?? "") : ""];
 const celulasComplemento = (r, status) => complementos(r, status).map((v) => [v]);
+// Envio SIGEM: o comentário de recusa aparece quando ESTA REV está recusada no SIGEM, ou quando o
+// documento está recusado na última postagem (de outra REV: o texto publicado vem com "REV x:" na frente).
+const statusRecusaEnvio = (d) => (recusado(d.sigem_status) ? d.sigem_status : recusado(d.record.sigem) ? d.record.sigem : "");
+// Coluna que vai só no arquivo exportado (como no app): o comentário da planilha de conferência.
+const MAIS_COMENTARIO = { cab: ["Comentário"], valores: (r) => [r.raw[5] ?? ""] };
 function detalheComplementos(r, status) {
   const x = r.extra || {};
   return (recusado(status) ? "" : "Histórico complementar (não é comentário de recusa atual).\n")
@@ -896,7 +1004,8 @@ function compararOrdem(a, b, desc = false) {
 }
 const ordenarValores = (vs) => vs.map((v) => [v, chaveOrdem(v)]).sort((a, b) => compararOrdem(a[1], b[1])).map((x) => x[0]);
 
-function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar) {
+// mais (opcional): colunas que só vão no arquivo exportado, depois das da tela — { cab: [...], valores: (linha) => [...] }.
+function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null) {
   fecharFiltroColuna();
   const est = colunasDe(cab);
   // Textos de todas as linhas só quando há filtro, ordem ou lista de valores aberta: sem custo no padrão.
@@ -948,7 +1057,8 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar) {
   if (exp) {
     exp.hidden = !podeExportar();
     exp.disabled = !vis.length;
-    exp.onclick = () => exportarExcel(exp.dataset.nome || "GRD", cab, vis, (x) => celulas(x).map((c) => c[0]), descreverFiltros(cab, est));
+    exp.onclick = () => exportarExcel(exp.dataset.nome || "GRD", mais ? [...cab, ...mais.cab] : cab, vis,
+      mais ? (x) => [...celulas(x).map((c) => c[0]), ...mais.valores(x)] : (x) => celulas(x).map((c) => c[0]), descreverFiltros(cab, est));
   }
   aoSelecionar(null);
 }
@@ -1096,7 +1206,7 @@ const celulaTexto = (ref, s, estilo = 0) => {
 function celulaXlsx(ref, v) {
   if (v === null || v === undefined || v === "") return "";
   if (typeof v === "number") return Number.isFinite(v) ? `<c r="${ref}"><v>${v}</v></c>` : celulaTexto(ref, String(v));
-  if (typeof v === "boolean") return celulaTexto(ref, v ? "Sim" : "Não");
+  if (typeof v === "boolean") return `<c r="${ref}" t="b"><v>${v ? 1 : 0}</v></c>`;   // VERDADEIRO/FALSO, como no app
   const s = String(v), d = dataExcel(s.trim());
   return d ? `<c r="${ref}" s="${d.estilo}"><v>${d.serial}</v></c>` : celulaTexto(ref, s);
 }
@@ -1107,21 +1217,23 @@ function largurasExcel(cab, matriz) {
     for (let i = 0; i < matriz.length && i < 2000; i++) {
       const v = matriz[i][j];
       if (v === null || v === undefined) continue;
+      // Booleano aparece como VERDADEIRO/FALSO no Excel em português; abaixo de 13 o Excel mostra "#####".
+      if (typeof v === "boolean") { m = Math.max(m, 13); continue; }
       const s = String(v), q = s.indexOf("\n");
       m = Math.max(m, (q < 0 ? s.length : q) + 2);
     }
     return Math.max(10, Math.min(65, m));
   });
 }
-function planilhaXml(cab, matriz, { larguras, filtro = false, congelar = false, selecionada = false }) {
+function planilhaXml(cab, matriz, { larguras, filtro = false, congelar = false, selecionada = false, ocultas = [], altura = 34 }) {
   const area = "A1:" + colunaExcel(Math.max(1, cab.length) - 1) + (matriz.length + 1);
   const letras = cab.map((_, j) => colunaExcel(j));
   const xml = [`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="${NS_PLANILHA}" xmlns:r="${NS_RELACAO}">`,
     `<dimension ref="${area}"/><sheetViews><sheetView workbookViewId="0"${selecionada ? ' tabSelected="1"' : ""}>`,
     congelar ? `<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>` : "",
     `</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>`,
-    `<cols>${larguras.map((w, j) => `<col min="${j + 1}" max="${j + 1}" width="${w}" customWidth="1"/>`).join("")}</cols>`,
-    `<sheetData><row r="1" ht="34" customHeight="1">${cab.map((h, j) => celulaTexto(letras[j] + 1, String(h), 1)).join("")}</row>`];
+    `<cols>${larguras.map((w, j) => `<col min="${j + 1}" max="${j + 1}" width="${w}" customWidth="1"${ocultas.includes(j) ? ' hidden="1"' : ""}/>`).join("")}</cols>`,
+    `<sheetData><row r="1" ht="${altura}" customHeight="1">${cab.map((h, j) => celulaTexto(letras[j] + 1, String(h), 1)).join("")}</row>`];
   matriz.forEach((linha, i) => {
     const r = i + 2;
     let s = `<row r="${r}">`;
@@ -1220,7 +1332,8 @@ function filtrosDaTela() {
   });
   return out;
 }
-async function exportarExcel(nome, cab, linhas, valores, filtros = []) {
+// opcoes: aba (nome da 1ª aba), ocultas (títulos das colunas que ficam ocultas), altura (do cabeçalho).
+async function exportarExcel(nome, cab, linhas, valores, filtros = [], opcoes = {}) {
   if (!podeExportar()) { aviso("Exportação não está habilitada no perfil Visualizador."); return; }
   carregando("Gerando o arquivo do Excel…");
   await new Promise((r) => setTimeout(r, 30));   // deixa o aviso aparecer antes do trabalho
@@ -1228,7 +1341,8 @@ async function exportarExcel(nome, cab, linhas, valores, filtros = []) {
     const matriz = linhas.map(valores);
     const agora = new Date(), d = (n) => String(n).padStart(2, "0");
     const arquivo = `${nome}_${agora.getFullYear()}${d(agora.getMonth() + 1)}${d(agora.getDate())}_${d(agora.getHours())}${d(agora.getMinutes())}.xlsx`;
-    const aba = nome.replace(/_/g, " ").toUpperCase().replace(/[\\/?*[\]:']/g, " ").trim().slice(0, 31) || "DADOS";
+    const aba = (opcoes.aba || nome.replace(/_/g, " ").toUpperCase()).replace(/[\\/?*[\]:']/g, " ").trim().slice(0, 31) || "DADOS";
+    const ocultas = (opcoes.ocultas || []).map((h) => cab.indexOf(h)).filter((j) => j >= 0);
     const info = [
       ["Exportado em", `${d(agora.getDate())}/${d(agora.getMonth() + 1)}/${agora.getFullYear()} ${d(agora.getHours())}:${d(agora.getMinutes())}:${d(agora.getSeconds())}`],
       ["Exportado por", sessao?.usuario ?? ""],
@@ -1241,7 +1355,8 @@ async function exportarExcel(nome, cab, linhas, valores, filtros = []) {
       ["Aviso", "Dados da base publicada na nuvem (somente leitura). Conflitos são registros de auditoria, não consolidação oficial."],
     ];
     const blob = await montarXlsx([
-      { nome: aba, xml: planilhaXml(cab, matriz, { larguras: largurasExcel(cab, matriz), filtro: true, congelar: true, selecionada: true }), filtro: `$A$1:$${colunaExcel(Math.max(1, cab.length) - 1)}$${matriz.length + 1}` },
+      { nome: aba, xml: planilhaXml(cab, matriz, { larguras: largurasExcel(cab, matriz), filtro: true, congelar: true, selecionada: true, ocultas, altura: opcoes.altura || 34 }),
+        filtro: `$A$1:$${colunaExcel(Math.max(1, cab.length) - 1)}$${matriz.length + 1}` },
       { nome: aba === "FILTROS" ? "ORIGEM" : "FILTROS", xml: planilhaXml(["Indicador", "Valor"], info, { larguras: [42, 110] }) },
     ]);
     baixarArquivo(blob, arquivo);
@@ -1337,7 +1452,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
       + (ue ? " • Último envio (GRD mais recente)" : "");
     $("contagem").textContent = `${fmt(lista.length)} registro(s) no filtro • ${fmt(recs.length)} na base${extra}`;
     tabela(CAB_CONSULTA, lista, celulasConsulta, pag, aplicar,
-      (r) => { escolhido = r; $("detalhe").textContent = detalheRegistro(r); acoes(); });
+      (r) => { escolhido = r; $("detalhe").textContent = detalheRegistro(r); acoes(); }, MAIS_COMENTARIO);
     guardarOpcoes("Central de consulta", { termo: $("c-termo").value, grd: $("c-grd").value, disc: d, status: s, situacao: a, conf, ultRev: ur, ultEnvio: ue, pagina: pag });
   };
   let atraso;
@@ -1426,11 +1541,12 @@ function desenharSigem({ estado = "Todos" } = {}) {
       && (!tm || [x.record.raw[0], x.record.tag, x.record.raw[2], x.sigem_status, x.reason].some((v) => dobrar(v).includes(tm))));
     $("contagem").textContent = `${fmt(lista.length)} item(ns) no filtro • ${fmt(ds.length)} aprovados no último envio`;
     // Mesmas colunas do app (operacional.DELIVERY_HEAD); recusa só quando o SIGEM recusou esta REV.
-    const stRecusa = (x) => (recusado(x.record.sigem) ? x.sigem_status : "");
+    const stRecusa = statusRecusaEnvio;
     tabela(["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM desta REV", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], lista,
       (x) => [[x.record.raw[0]], [x.record.raw[1]], [padGrd(x.record.raw[2])], [x.record.tag], [x.record.raw[7]], [x.state, 1], [x.sigem_status], [revPostada(x.record)], [x.reason], [fonteExibida(x.record)], [liberacao(x)], [x.evidence_line ?? ""], [x.record.extra?.sgp?.text ?? ""], ...celulasComplemento(x.record, stRecusa(x))],
       pag, aplicar,
-      (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}  •  SGP: ${x.record.extra?.sgp?.text || "—"}\n${textoRevPostada(x.record)}\nArquivo original: ${fonteExibida(x.record)}\n${detalheComplementos(x.record, stRecusa(x))}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."));
+      (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}  •  SGP: ${x.record.extra?.sgp?.text || "—"}\n${textoRevPostada(x.record)}\nArquivo original: ${fonteExibida(x.record)}\n${detalheComplementos(x.record, stRecusa(x))}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."),
+      { cab: ["Comentário"], valores: (x) => [x.record.raw[5] ?? ""] });
   };
   ["s-estado", "s-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   comAtraso($("s-termo"), () => aplicar(0));
@@ -1638,14 +1754,14 @@ function graficoDatas(series) {
   const lo = 0, hi = Math.max(1, ...vals);
   const x = (d) => (dias.length === 1 ? (l + r) / 2 : l + (r - l) * dias.indexOf(d) / (dias.length - 1));
   const y = (v) => b - (v - lo) / (hi - lo) * (b - t);
-  let s = [0, .5, 1].map((f) => { const v = Math.round(lo + (hi - lo) * f); return `<line x1="${l}" x2="${r}" y1="${y(v)}" y2="${y(v)}" stroke="#2C3139" stroke-dasharray="4 4"/><text x="${l - 6}" y="${y(v) + 4}" fill="#A3ABB6" font-size="10" text-anchor="end">${fmt(v)}</text>`; }).join("");
+  let s = [0, .5, 1].map((f) => { const v = Math.round(lo + (hi - lo) * f); return `<line x1="${l}" x2="${r}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--line)" stroke-dasharray="4 4"/><text x="${l - 6}" y="${y(v) + 4}" style="fill:var(--muted)" font-size="10" text-anchor="end">${fmt(v)}</text>`; }).join("");
   for (const [nome, cor, pts] of series) {
     let seg = [];
-    const flush = () => { if (seg.length > 1) s += `<polyline points="${seg.join(" ")}" fill="none" stroke="${cor}" stroke-width="2"/>`; seg = []; };
-    for (const [d, v] of pts) { if (v === null || v === undefined) { flush(); continue; } seg.push(`${x(d).toFixed(1)},${y(v).toFixed(1)}`); s += `<circle cx="${x(d)}" cy="${y(v)}" r="3" fill="${cor}"><title>${nome} • ${d}: ${fmt(v)}</title></circle>`; }
+    const flush = () => { if (seg.length > 1) s += `<polyline points="${seg.join(" ")}" fill="none" style="stroke:${cor}" stroke-width="2"/>`; seg = []; };
+    for (const [d, v] of pts) { if (v === null || v === undefined) { flush(); continue; } seg.push(`${x(d).toFixed(1)},${y(v).toFixed(1)}`); s += `<circle cx="${x(d)}" cy="${y(v)}" r="3" style="fill:${cor}"><title>${nome} • ${d}: ${fmt(v)}</title></circle>`; }
     flush();
   }
-  s += `<text x="${l}" y="${H - 8}" fill="#A3ABB6" font-size="10">${dias[0]}</text><text x="${r}" y="${H - 8}" fill="#A3ABB6" font-size="10" text-anchor="end">${dias[dias.length - 1]}</text>`;
+  s += `<text x="${l}" y="${H - 8}" style="fill:var(--muted)" font-size="10">${dias[0]}</text><text x="${r}" y="${H - 8}" style="fill:var(--muted)" font-size="10" text-anchor="end">${dias[dias.length - 1]}</text>`;
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${s}</svg><div class="leg2">${series.map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("")}</div>`;
 }
 function desenharIndicadores() {
@@ -1707,19 +1823,40 @@ function desenharIndicadores() {
 }
 
 // Exportações: arquivos para Excel com os dados publicados, conforme as áreas do perfil.
+// Exportações › Elétrica / Instrumentação: o mesmo arquivo do app (publicacao.export_discipline) —
+// aba CONSOLIDADO com os registros consolidados da disciplina da pasta (sem conflitos), em ordem de
+// GRD e taxonomia; colunas do app (com o comentário da conferência) mais as duas colunas novas do site.
+// A coluna Arquivo fica oculta, como no app.
+const CAB_DISCIPLINA = ["RIR", "REV", "GRD", "AP", "RP", "Comentário", "Taxonomia sem revisão", "Status última conferência", "Status SIGEM",
+  "Última REV postada", "Disciplina", "Arquivo", "Disciplina da taxonomia", "Validação da disciplina", "Situação da fonte", ...CAB_COMPLEMENTOS];
+function exportarDisciplina(disc) {
+  const ordem = (r) => { const g = chaveGrd(r.raw[2]); return /^\d+$/.test(g) ? [0, Number(g), ""] : [1, 0, g]; };
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const lista = base.consulta.records.filter((r) => !r.conflict && r.raw[7] === disc)
+    .map((r) => [ordem(r), String(r.raw[0] ?? "").trim().toUpperCase(), r])
+    .sort((a, b) => a[0][0] - b[0][0] || a[0][1] - b[0][1] || cmp(a[0][2], b[0][2]) || cmp(a[1], b[1]))
+    .map((x) => x[2]);
+  return exportarExcel(disc === "ELÉTRICA" ? "Consolidado_Eletrica" : "Consolidado_Instrumentacao", CAB_DISCIPLINA, lista,
+    (r) => [r.raw[0], r.raw[1], grdTxt(r.raw[2]), r.raw[3], r.raw[4], r.raw[5], separarRevisao(r.raw[0], r.raw[1])[0], r.latest, r.sigem ?? "", revPostada(r),
+      r.raw[7], fonteExibida(r), r.raw[10], r.raw[11], r.raw[12], ...complementos(r, r.sigem)],
+    [["Filtros", `Disciplina da pasta: ${disc} • registros consolidados (conflitos ficam de fora, como no app)`]],
+    { aba: "CONSOLIDADO", ocultas: ["Arquivo"], altura: 32 });
+}
 function desenharExportacoes() {
   const recs = base.consulta.records;
   const completa = [["Filtros", "Nenhum: todos os registros da base publicada"]];
   const itens = [
+    ["Exportações", "Elétrica", "Todas as ocorrências da pasta Elétrica, incluindo Telecom de origem elétrica.", "Consolidado_Eletrica", () => exportarDisciplina("ELÉTRICA")],
+    ["Exportações", "Instrumentação", "Todas as ocorrências da pasta Instrumentação, incluindo Telecom de origem instrumentação.", "Consolidado_Instrumentacao", () => exportarDisciplina("INSTRUMENTAÇÃO")],
     ["Central de consulta", "Consulta completa", "Todos os registros da base publicada, com as colunas da Central de consulta.", "Consulta_completa", () => exportarExcel("Consulta_completa",
       ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
       (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]], completa)],
     ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarExcel("Pendencias",
       ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], base.pending, (p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail], completa)],
     ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarExcel("Envio_SIGEM",
-      ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], base.deliveries || [],
+      ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], base.deliveries || [],
       (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, revPostada(d.record), d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
-        d.record.extra?.sgp?.text ?? "", ...complementos(d.record, recusado(d.record.sigem) ? d.sigem_status : "")], completa)],
+        d.record.extra?.sgp?.text ?? "", ...complementos(d.record, statusRecusaEnvio(d)), d.record.raw[5] ?? ""], completa)],
     ["Emissões", "Numerações de GRD", "Controle de emissões: números utilizados, lacunas e livres.", "Emissoes", async () => {
       const m = await baixarSecao("emissoes"); if (!m) return aviso("Emissões indisponíveis para o seu perfil.");
       exportarExcel("Emissoes", ["GRD", "Situação", "Disciplina", "Origem", "Data emissão", "Registrada em", "Referência"], m.entries || [], (x) => [padGrd(x.number), x.state, x.discipline, x.origin, x.emission_date ?? "", quando(x.observed_at), x.reference ?? ""], completa);
@@ -1781,13 +1918,16 @@ async function pedir(tipo, dados, rotulo, aoConcluir) {
   catch (e) { aviso(e.status === 403 || e.status === 401 ? "Pedido recusado pela nuvem: sem permissão, área em manutenção ou 10 pedidos já aguardando." : "Não foi possível enviar o pedido: " + (e.detalhe || e.message)); return null; }
   const painel = document.createElement("div");
   painel.className = "aviso pedido-vivo";
+  // O efeito de carregamento fica fixo; só o texto é trocado a cada consulta (senão a animação recomeçaria).
+  painel.innerHTML = QUANTUM + "<div></div>";
+  const texto = painel.lastElementChild;
   $("avisos").appendChild(painel);
   const t0 = Date.now();
   let fim = null;
   while (Date.now() - t0 < limite) {
     const seg = Math.round((Date.now() - t0) / 1000);
     const etapa = p.estado === "PENDENTE" ? (p.mensagem || "aguardando o notebook…") : p.estado === "EXECUTANDO" ? (p.mensagem || "executando no notebook…") : p.estado;
-    painel.innerHTML = `<b>${esc(rotulo)}</b><br>Pedido nº ${p.id}: <span style="color:${ESTADO_PEDIDO[p.estado]}">${esc(etapa)}</span><span class="mudo"> • ${seg < 60 ? seg + " s" : Math.floor(seg / 60) + " min " + (seg % 60) + " s"}</span>`;
+    texto.innerHTML = `<b>${esc(rotulo)}</b><br>Pedido nº ${p.id}: <span style="color:${ESTADO_PEDIDO[p.estado]}">${esc(etapa)}</span><span class="mudo"> • ${seg < 60 ? seg + " s" : Math.floor(seg / 60) + " min " + (seg % 60) + " s"}</span>`;
     if (!["PENDENTE", "EXECUTANDO"].includes(p.estado)) { fim = p; break; }
     await new Promise((r) => setTimeout(r, 3000));
     try { p = (await api("GET", `/rest/v1/pedidos?select=*&id=eq.${p.id}`))[0] || p; } catch { /* tenta de novo */ }
@@ -1858,7 +1998,7 @@ async function abrirConferencia(caminho) {
   const buscar = async (sheet, row, col) => {
     controles.forEach((id) => ($(id).disabled = true));
     $("cf-pos").textContent = "Pedindo a página ao notebook… (alguns segundos)";
-    if (!pagina) $("cf-grade").innerHTML = '<div class="cf-espera"><div class="giro"></div><span>O notebook está abrindo a planilha em modo somente leitura…</span></div>';
+    if (!pagina) $("cf-grade").innerHTML = '<div class="cf-espera">' + QUANTUM + '<span>O notebook está abrindo a planilha em modo somente leitura…</span></div>';
     try {
       const r = await pedirConferencia({ path: caminho, sheet, row, col });
       if (vez === conferenciaVez) desenhar(r);
@@ -2402,7 +2542,7 @@ function desenharAssistente() {
   $("conteudo").querySelectorAll(".catalogo [data-p], .chip-ex[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
   $("as-nova").onclick = () => { conversa = { id: reqId(), title: "Nova conversa", turns: [] }; render(); };
   const historico = async () => {
-    chat.innerHTML = `<div class="superficie mudo">Carregando conversas…</div>`;
+    chat.innerHTML = esperando("Carregando conversas…");
     const nuvem = await sincronizarConversas();
     if (!chat.isConnected) return;
     const lista = (nuvem ? nuvem.map((x) => ({ id: x.id, title: x.titulo, n: x.perguntas, quando: quandoLocal(x.atualizado_em) }))
@@ -2613,7 +2753,7 @@ function desenharConfiguracoes(opcoes = {}) {
       $("al-verificar").onclick = () => telas["Alertas"]();
     },
     "Usuários": async () => {
-      corpo.innerHTML = `<div class="superficie mudo">Carregando usuários…</div>`;
+      corpo.innerHTML = esperando("Carregando usuários…");
       let lista;
       try { lista = (await funcaoUsuarios({ acao: "listar" })).usuarios; } catch (e) { corpo.innerHTML = `<div class="superficie">${esc(e.message)}</div>`; return; }
       const caixasAreas = (sel) => `<div class="areas-caixas">${CONCEDIVEIS.map((a) => `<label class="chk"><input type="checkbox" data-area="${esc(a)}" ${sel && sel.includes(a) ? "checked" : ""}> ${a}</label>`).join("")}</div>`;
@@ -2675,7 +2815,7 @@ function desenharConfiguracoes(opcoes = {}) {
       };
     },
     "Registro": async () => {
-      corpo.innerHTML = `<div class="superficie mudo">Carregando…</div>`;
+      corpo.innerHTML = esperando("Carregando…");
       try {
         const [reg, peds] = await Promise.all([api("GET", "/rest/v1/registro_admin?select=*&order=id.desc&limit=200"), api("GET", "/rest/v1/pedidos?select=id,criado_em,usuario,tipo,estado,mensagem&order=id.desc&limit=200")]);
         corpo.innerHTML = `<div class="grade-3" style="grid-template-columns:1fr 1fr"><div class="superficie bloco" style="min-height:0"><h3 class="sec">Administração de usuários</h3><div class="tabela-caixa" style="max-height:480px"><table><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th></tr></thead><tbody>
@@ -2685,7 +2825,7 @@ function desenharConfiguracoes(opcoes = {}) {
       } catch (e) { corpo.innerHTML = `<div class="superficie">${esc(e.detalhe || e.message)}</div>`; }
     },
     "Meus pedidos": async () => {
-      corpo.innerHTML = `<div class="superficie mudo">Carregando…</div>`;
+      corpo.innerHTML = esperando("Carregando…");
       try {
         // Sem a coluna resultado: as visualizações de conferência trazem a página inteira da planilha.
         const peds = await api("GET", `/rest/v1/pedidos?select=id,criado_em,tipo,estado,mensagem,concluido_em&usuario=eq.${encodeURIComponent(sessao.usuario)}&order=id.desc&limit=100`);
@@ -2719,8 +2859,9 @@ function desenharCircuito() {
   for (let i = 0; i < 7; i++) {
     const x0 = (i % 4) * 13 + 10, yy = 10 + i * 10, end = w - 8, mid = Math.min(end - 4, x0 + 150 + i * 14), ty = h / 2 - 24 + i * 8;
     const d = `M${x0},${yy} H${mid} V${ty} H${end}`;
-    s += `<path d="${d}" fill="none" stroke="${i % 3 === 0 ? "#6B5530" : "#3A3F46"}" stroke-width="1"/><circle cx="${x0}" cy="${yy}" r="2.6" fill="#23272E" stroke="${i % 3 === 0 ? "#6B5530" : "#3A3F46"}"/>`;
-    if (i % 2 === 0) s += `<circle r="4.3" fill="#5A4A2C"><animateMotion dur="3.1s" begin="${i * 0.4}s" repeatCount="indefinite" path="${d}"/></circle><circle r="2" fill="#F5A524"><animateMotion dur="3.1s" begin="${i * 0.4}s" repeatCount="indefinite" path="${d}"/></circle>`;
+    const traco = i % 3 === 0 ? "var(--sel-borda2)" : "var(--traco)";
+    s += `<path d="${d}" fill="none" style="stroke:${traco}" stroke-width="1"/><circle cx="${x0}" cy="${yy}" r="2.6" style="fill:var(--hover2);stroke:${traco}"/>`;
+    if (i % 2 === 0) s += `<circle r="4.3" style="fill:var(--sel-borda)"><animateMotion dur="3.1s" begin="${i * 0.4}s" repeatCount="indefinite" path="${d}"/></circle><circle r="2" style="fill:var(--amber)"><animateMotion dur="3.1s" begin="${i * 0.4}s" repeatCount="indefinite" path="${d}"/></circle>`;
   }
   svg.innerHTML = s;
 }
@@ -2760,9 +2901,32 @@ $("form-login").addEventListener("submit", async (ev) => {
 });
 $("sair").onclick = () => { $("menu-conta").hidden = true; sair(); };
 $("recarregar").onclick = () => { $("menu-conta").hidden = true; carregar(); };
-$("btn-tutorial").onclick = () => iniciarTutorial(irTutorial);
-$("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; iniciarTutorial(irTutorial); };
+$("btn-tutorial").onclick = () => abrirTutorial();
+$("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; abrirTutorial(); };
 $("menu-minha-conta").onclick = () => { $("menu-conta").hidden = true; irPara("Minha conta"); };
+
+// ---------------- Tema claro / escuro ----------------
+// A escolha fica guardada neste aparelho. Sem escolha, o site abre no escuro (a identidade do app).
+// O index.html aplica o tema salvo antes de desenhar a página, para não piscar; aqui ficam os botões.
+const CHAVE_TEMA = "grd-tema";
+const temaAtual = () => (document.documentElement.dataset.tema === "claro" ? "claro" : "escuro");
+function aplicarTema(tema, guardar = false) {
+  const claro = tema === "claro";
+  if (claro) document.documentElement.dataset.tema = "claro"; else delete document.documentElement.dataset.tema;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", claro ? "#EEF0F3" : "#121417");
+  if (guardar) { try { localStorage.setItem(CHAVE_TEMA, tema); } catch { /* navegação privada: vale só nesta visita */ } }
+  const dica = claro ? "Mudar para o tema escuro" : "Mudar para o tema claro";
+  $("btn-tema").innerHTML = ico(claro ? "lua" : "sol");
+  $("tema-login").innerHTML = ico(claro ? "lua" : "sol") + (claro ? "TEMA ESCURO" : "TEMA CLARO");
+  for (const b of [$("btn-tema"), $("tema-login")]) { b.title = dica; b.setAttribute("aria-label", dica); }
+  document.dispatchEvent(new CustomEvent("grd-tema", { detail: claro ? "claro" : "escuro" }));
+}
+const alternarTema = () => aplicarTema(temaAtual() === "claro" ? "escuro" : "claro", true);
+$("btn-tema").onclick = alternarTema;
+$("tema-login").onclick = alternarTema;
+// Trocou em outra aba ou no app instalado: acompanha.
+window.addEventListener("storage", (e) => { if (e.key === CHAVE_TEMA) aplicarTema(e.newValue === "claro" ? "claro" : "escuro"); });
+aplicarTema(temaAtual());
 
 // =====================================================================================
 // App instalável (PWA): o app instalado é este mesmo site, com ícone e janela próprios.
@@ -2817,7 +2981,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").ca
 // com a do momento em que esta tela abriu. Mudou → faixa para atualizar quando o usuário quiser
 // (não recarrega sozinho, para ninguém perder o que está digitando).
 // =====================================================================================
-const ARQ_VERSAO = ["index.html", "app.js", "style.css", "assistente.js", "tutorial.js", "esquema.js", "config.js"];
+const ARQ_VERSAO = ["index.html", "app.js", "style.css", "assistente.js", "tutorial.js", "esquema.js", "config.js", "eletrico.js"];
 let versaoAberta = null, versaoChecada = 0;
 async function impressaoSite() {
   const partes = await Promise.all(ARQ_VERSAO.map(async (f) => {
