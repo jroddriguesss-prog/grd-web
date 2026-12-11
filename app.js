@@ -631,21 +631,42 @@ function selecoesDaBase(recs) {
   return s;
 }
 
-// Evidências complementares (sigem_complementos.Complement): as três colunas que o app mostra
-// depois do Status SGP. A de recusa só traz texto quando o status exibido é recusado (columns_for).
-const CAB_COMPLEMENTOS = ["Pré-alocação", "eGRDT / comprovante", "Comentário de recusa SIGEM"];
+// Evidências complementares (sigem_complementos.Complement): as colunas que o app mostra depois do
+// Status SGP, mais a data do último comprovante eGRDT ao lado da pré-alocação. A de recusa só traz
+// texto quando o status exibido é recusado (columns_for).
+const CAB_COMPLEMENTOS = ["Pré-alocação", "Data do último eGRDT", "eGRDT / comprovante", "Comentário de recusa SIGEM"];
 const ROT_COMPLEMENTOS = ["Pré-alocação", "Comprovante eGRDT", "Consolidação SIGEM"];
 const SEM_FONTE = "Fonte não configurada";
 const chaveCabeca = (v) => String(v ?? "").trim().normalize("NFKD").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const RECUSAS = new Set(["RECUSADO", "RECUSADA", "REPROVADO", "REPROVADA"]);
 const recusado = (status) => RECUSAS.has(chaveCabeca(status));
-const complementos = (r, status) => [r.extra?.pre?.text ?? SEM_FONTE, r.extra?.egrdt?.text ?? SEM_FONTE, recusado(status) ? (r.extra?.refusal?.text ?? "") : ""];
+// Data do último comprovante eGRDT desta taxonomia + REV (a mesma chave da coluna eGRDT): a maior data
+// de emissão das linhas do comprovante, que sigem_complementos.eg_info grava como "| emissão dd/mm/aaaa".
+const RE_EMISSAO = /\| emissão (\d{2})\/(\d{2})\/(\d{4})(?: (\d{2}):(\d{2}):(\d{2}))?/g;
+function dataUltimoEgrdt(r) {
+  let data = "", chave = "";
+  for (const m of String(r.extra?.egrdt?.detail ?? "").matchAll(RE_EMISSAO)) {
+    const k = m[3] + m[2] + m[1] + (m[4] ?? "00") + (m[5] ?? "00") + (m[6] ?? "00");
+    if (k > chave) { chave = k; data = m[0].slice("| emissão ".length); }
+  }
+  return data;
+}
+const complementos = (r, status) => [r.extra?.pre?.text ?? SEM_FONTE, dataUltimoEgrdt(r), r.extra?.egrdt?.text ?? SEM_FONTE, recusado(status) ? (r.extra?.refusal?.text ?? "") : ""];
 const celulasComplemento = (r, status) => complementos(r, status).map((v) => [v]);
 function detalheComplementos(r, status) {
   const x = r.extra || {};
   return (recusado(status) ? "" : "Histórico complementar (não é comentário de recusa atual).\n")
     + [x.pre, x.egrdt, x.refusal].map((e, i) => `${ROT_COMPLEMENTOS[i]}: ${e?.detail ?? SEM_FONTE}`).join("\n");
 }
+
+// Última REV postada: a REV da última linha do documento na Consulta SIGEM importada — a mesma linha
+// de onde vem o Status SIGEM (gestao.Management.sigem_last: taxonomia sem REV → [linha, REV, status]).
+function sigemUltima(r) {
+  const e = base?.sigem_last?.[chaveRevisao(r)[0]];
+  return Array.isArray(e) ? { linha: e[0], rev: String(e[1] ?? "").trim(), status: e[2] ?? "" } : null;
+}
+const revPostada = (r) => { const e = sigemUltima(r); return e ? e.rev || "(sem REV)" : ""; };
+const textoRevPostada = (r) => { const e = sigemUltima(r); return e ? `Última REV postada: ${e.rev || "sem REV"} (linha ${e.linha ?? "—"} da Consulta SIGEM)` : "Última REV postada: documento não localizado na Consulta SIGEM"; };
 
 // Arquivo de origem de cada ocorrência (a conferência no OneDrive do notebook).
 const caminhoFonte = (r) => String(r?.raw?.[8] ?? "");
@@ -876,14 +897,15 @@ const opcoes = (lista, sel) => lista.map((v) => `<option${v === sel ? " selected
 // "Somente última revisão" / "Último envio" e as ações da ocorrência selecionada.
 const DICA_ULT_REV = "Somente a última revisão de cada taxonomia. Compara a REV de cada taxonomia em toda a base antes dos demais filtros. Mantém as ocorrências da revisão escolhida; séries mistas usam a maior GRD quando inequívoca, empates permanecem visíveis.";
 const DICA_ULT_ENVIO = "Somente o último envio de cada taxonomia: vale a GRD mais recente (maior número), mesmo que a REV nela seja menor. Mantém todas as ocorrências dessa GRD.";
-const CAB_CONSULTA = ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
-const celulasConsulta = (r) => [[grdTxt(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[7]], [r.sigem ?? ""], [estadoFonte(r), 1],
+const CAB_CONSULTA = ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
+const celulasConsulta = (r) => [[grdTxt(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[7]], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1],
   [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)];
 function detalheRegistro(r) {
   if (!r) return "Selecione uma ocorrência para ver comentário e origem.";
   const x = r.raw;
   return `${x[0]}  |  GRD ${grdTxt(x[2])}  |  REV ${x[1] ?? ""}\n`
     + `TAG: ${r.tag || "—"}  •  Status desta GRD: ${r.per_grd || "—"}  •  Status atual: ${r.latest || "—"}  •  SIGEM: ${r.sigem || "—"}\n`
+    + textoRevPostada(r) + "\n"
     + `AP: ${x[3] ?? ""} | RP: ${x[4] ?? ""} | Disciplina da pasta: ${x[7] || "—"} | Disciplina da taxonomia: ${x[10] || "—"} | Validação: ${x[11] || "—"}\n`
     + `Comentário: ${x[5] || "Sem comentário"}\n`
     + `Fonte: ${fonteExibida(r)} (linha ${x[9] ?? "—"})\n`
@@ -1041,10 +1063,10 @@ function desenharSigem({ estado = "Todos" } = {}) {
     $("contagem").textContent = `${fmt(lista.length)} item(ns) no filtro • ${fmt(ds.length)} aprovados no último envio`;
     // Mesmas colunas do app (operacional.DELIVERY_HEAD); recusa só quando o SIGEM recusou esta REV.
     const stRecusa = (x) => (recusado(x.record.sigem) ? x.sigem_status : "");
-    tabela(["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM desta REV", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], lista,
-      (x) => [[x.record.raw[0]], [x.record.raw[1]], [padGrd(x.record.raw[2])], [x.record.tag], [x.record.raw[7]], [x.state, 1], [x.sigem_status], [x.reason], [fonteExibida(x.record)], [liberacao(x)], [x.evidence_line ?? ""], [x.record.extra?.sgp?.text ?? ""], ...celulasComplemento(x.record, stRecusa(x))],
+    tabela(["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM desta REV", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], lista,
+      (x) => [[x.record.raw[0]], [x.record.raw[1]], [padGrd(x.record.raw[2])], [x.record.tag], [x.record.raw[7]], [x.state, 1], [x.sigem_status], [revPostada(x.record)], [x.reason], [fonteExibida(x.record)], [liberacao(x)], [x.evidence_line ?? ""], [x.record.extra?.sgp?.text ?? ""], ...celulasComplemento(x.record, stRecusa(x))],
       pag, aplicar,
-      (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}  •  SGP: ${x.record.extra?.sgp?.text || "—"}\nArquivo original: ${fonteExibida(x.record)}\n${detalheComplementos(x.record, stRecusa(x))}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."));
+      (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}  •  SGP: ${x.record.extra?.sgp?.text || "—"}\n${textoRevPostada(x.record)}\nArquivo original: ${fonteExibida(x.record)}\n${detalheComplementos(x.record, stRecusa(x))}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."));
   };
   ["s-estado", "s-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   comAtraso($("s-termo"), () => aplicar(0));
@@ -1093,8 +1115,8 @@ function desenharRastreabilidade({ termo = "" } = {}) {
     $("r-titulo").innerHTML = `<b style="color:var(--amber2)">${esc(k)}</b> • linha do tempo por GRD`;
     $("contagem").textContent = `${fmt(rs.length)} ocorrência(s)`;
     // Linha do tempo com as evidências complementares, como em qt_rastreabilidade.
-    tabela(["GRD", "Taxonomia completa", "REV", "Disciplina", "Status da GRD", "Status atual", "Status SIGEM", "Fonte", "Tipo", "Comentário", "Status SGP", ...CAB_COMPLEMENTOS], rs,
-      (r) => [[padGrd(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.raw[7]], [r.per_grd, 1], [r.latest, 1], [r.sigem ?? ""], [estadoFonte(r), 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.raw[5]], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)],
+    tabela(["GRD", "Taxonomia completa", "REV", "Disciplina", "Status da GRD", "Status atual", "Status SIGEM", "Última REV postada", "Fonte", "Tipo", "Comentário", "Status SGP", ...CAB_COMPLEMENTOS], rs,
+      (r) => [[padGrd(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.raw[7]], [r.per_grd, 1], [r.latest, 1], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.raw[5]], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)],
       pag, (p) => linhaTempo(k, p),
       (r) => ($("detalhe").textContent = detalheRegistro(r)));
   };
@@ -1325,13 +1347,13 @@ function desenharExportacoes() {
   const recs = base.consulta.records;
   const itens = [
     ["Central de consulta", "Consulta completa", "Todos os registros da base publicada, com as colunas da Central de consulta.", "Consulta_completa", () => exportarCSV("Consulta_completa",
-      ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
-      (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]])],
+      ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
+      (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]])],
     ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarCSV("Pendencias",
       ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], base.pending, (p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail])],
     ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarCSV("Envio_SIGEM",
-      ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], base.deliveries || [],
-      (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
+      ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], base.deliveries || [],
+      (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, revPostada(d.record), d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
         d.record.extra?.sgp?.text ?? "", ...complementos(d.record, recusado(d.record.sigem) ? d.sigem_status : "")])],
     ["Emissões", "Numerações de GRD", "Controle de emissões: números utilizados, lacunas e livres.", "Emissoes", async () => {
       const m = await baixarSecao("emissoes"); if (!m) return aviso("Emissões indisponíveis para o seu perfil.");
