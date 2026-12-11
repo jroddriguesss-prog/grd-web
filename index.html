@@ -9,22 +9,76 @@
 </head>
 <body>
 <!-- Login (mesma identidade da tela de acesso do app) -->
-<section id="tela-login" class="login-fundo">
-  <div class="login-cartao">
-    <div class="login-marca">
-      <span class="kicker">CONTROLE DA QUALIDADE DOCUMENTAL · ELÉTRICA E INSTRUMENTAÇÃO</span>
-      <h1>CENTRO DE CONTROLE DE GRD</h1>
-      <span class="login-nome">GRD | CENTRO DE CONTROLE</span>
-      <span class="mudo">ELÉTRICA · INSTRUMENTAÇÃO · TELECOM</span>
+<section id="tela-login" class="login">
+  <div class="login-corpo">
+    <!-- Esquerda: marca, abertura animada e fluxo ilustrativo -->
+    <div class="login-esq">
+      <div class="login-hero-kicker">CONTROLE DA QUALIDADE DOCUMENTAL · ELÉTRICA E INSTRUMENTAÇÃO</div>
+      <div class="login-zona" id="login-zona">
+        <div class="boas-vindas" id="boas-vindas" aria-hidden="true"></div>
+        <div class="login-estatico" id="login-estatico">
+          <div class="estatico-tit">CENTRO DE CONTROLE DE GRD</div>
+          <div class="estatico-sub">C O N S A G - U D A</div>
+        </div>
+      </div>
+      <svg class="fluxo" viewBox="0 0 880 330" aria-hidden="true">
+        <path class="fluxo-moldura" d="M1,1 H857 L879,23 V329 H23 L1,307 Z"/>
+        <text x="14" y="24" class="fluxo-cab">FLUXO DE CONSOLIDAÇÃO · CENÁRIO ILUSTRATIVO</text>
+        <g transform="translate(10,30)">
+          <path class="fluxo-linha" d="M180 80 C255 80 255 150 330 150 M180 220 C255 220 255 150 330 150 M180 150 H330 M470 150 H600"/>
+          <path class="fluxo-pulso" d="M180 80 C255 80 255 150 330 150 M180 220 C255 220 255 150 330 150 M180 150 H330 M470 150 H600"/>
+          <path class="fluxo-caixa" d="M60 58 H170 L180 68 V102 H60 Z"/>
+          <path class="fluxo-caixa" d="M60 128 H170 L180 138 V172 H60 Z"/>
+          <path class="fluxo-caixa" d="M60 198 H170 L180 208 V242 H60 Z"/>
+          <path class="fluxo-caixa" d="M600 112 H780 L790 122 V188 H600 Z"/>
+          <path class="fluxo-centro" d="M330 118 H460 L470 128 V182 H330 Z"/>
+          <text x="120" y="85" class="fluxo-txt">GRDs</text>
+          <text x="120" y="155" class="fluxo-txt">SIGEM</text>
+          <text x="120" y="225" class="fluxo-txt">SGP</text>
+          <text x="400" y="147" class="fluxo-txt ambar">CONFERÊNCIA</text>
+          <text x="400" y="166" class="fluxo-peq">cruzamento</text>
+          <text x="695" y="146" class="fluxo-txt">NUVEM</text>
+          <text x="695" y="167" class="fluxo-peq">HTTPS · por perfil</text>
+          <circle cx="776" cy="124" r="4" class="fluxo-led"/>
+        </g>
+      </svg>
+      <div class="login-chips">
+        <span><b style="color:#FBBF24">■</b> ELÉTRICA</span><span><b style="color:#60A5FA">■</b> INSTRUMENTAÇÃO</span><span>CENÁRIO ILUSTRATIVO — SEM DADOS REAIS</span>
+      </div>
     </div>
-    <form id="form-login" autocomplete="on">
-      <label>Usuário<input id="usuario" name="username" autocomplete="username" placeholder="nome.sobrenome" required></label>
-      <label>Senha<input id="senha" name="password" type="password" autocomplete="current-password" required></label>
-      <button type="submit" id="entrar" class="primario">Entrar</button>
-      <p id="erro-login" class="erro" role="alert"></p>
-      <p class="mudo pequeno">Mesmo usuário e senha do <b>GRD Nuvem</b>. Consulta somente leitura.</p>
-    </form>
+    <!-- Direita: terminal de acesso -->
+    <div class="login-dir">
+      <div class="faixa"></div>
+      <form id="form-login" class="login-form" autocomplete="on">
+        <div class="login-mast">
+          <svg viewBox="0 0 256 256" class="emblema" aria-hidden="true"><rect width="256" height="256" rx="46" fill="#080f19"/><rect x="44" y="44" width="168" height="168" rx="27" fill="#112b3b" stroke="#51e4fa" stroke-width="5"/><rect x="57" y="57" width="142" height="142" rx="19" fill="none" stroke="#38687f" stroke-width="3"/><g stroke="#51e4fa" stroke-width="5" stroke-linecap="round"><path d="M22 76h22m-22 26h22m-22 26h22m-22 26h22m-22 26h22m168-104h22m-22 26h22m-22 26h22m-22 26h22m-22 26h22M76 22v22m26-22v22m26-22v22m26-22v22m26-22v22M76 212v22m26-22v22m26-22v22m26-22v22m26-22v22"/></g><text x="128" y="142" font-family="Segoe UI, sans-serif" font-size="55" font-weight="700" text-anchor="middle" fill="#e8f4fc">GRD</text><path d="M88 164h80" stroke="#f6c75e" stroke-width="5" stroke-linecap="round"/></svg>
+          <div><div class="login-nome">GRD | CENTRO DE CONTROLE</div><div class="login-nota">ELÉTRICA · INSTRUMENTAÇÃO · TELECOM</div></div>
+        </div>
+        <div class="login-kicker">TERMINAL DE ACESSO</div>
+        <h1 class="login-titulo">Identifique-se</h1>
+        <p class="login-intro">Use seu usuário e senha da nuvem (os mesmos do GRD Nuvem). O acesso segue o seu perfil.</p>
+        <label class="login-rot" for="usuario">Usuário</label>
+        <input id="usuario" name="username" autocomplete="username" placeholder="nome.sobrenome" maxlength="32" required>
+        <div class="login-rot linha-senha"><label for="senha">Senha</label><span id="contador" class="contador"></span></div>
+        <div class="senha-caixa">
+          <input id="senha" name="password" type="password" autocomplete="current-password" placeholder="Digite sua senha" required>
+          <button type="button" id="olho" class="olho" title="Mostrar senha" aria-label="Mostrar senha"></button>
+        </div>
+        <div id="caps" class="caps" hidden>⇪  Caps Lock está ativado</div>
+        <label class="lembrar"><input type="checkbox" id="lembrar"> Lembrar meu acesso neste aparelho</label>
+        <div id="erro-login" class="login-alerta" role="alert" hidden></div>
+        <p class="login-nota">Conexão HTTPS com a nuvem. Consulta somente leitura da base publicada.</p>
+        <button type="submit" id="entrar" class="login-entrar">ENTRAR</button>
+        <div class="login-check">
+          <div class="check-cab">VERIFICAÇÃO DO SISTEMA</div>
+          <div class="check-l"><b>✓</b>&nbsp; Canal seguro HTTPS</div>
+          <div class="check-l"><b>✓</b>&nbsp; Nuvem · acesso por perfil</div>
+          <div class="check-l"><b>✓</b>&nbsp; Base publicada somente leitura</div>
+        </div>
+      </form>
+    </div>
   </div>
+  <div class="login-rodape"><span><b>●</b>&nbsp; HTTPS | NUVEM</span><span>GRD | Centro de Controle · V5.6.2</span></div>
 </section>
 
 <!-- Aplicação -->
@@ -44,11 +98,13 @@
     <div class="acoes-topo">
       <input id="busca-global" type="search" placeholder="Pesquisa: TAG, GRD ou taxonomia">
       <button id="btn-busca" class="icone-btn" title="Pesquisar"></button>
+      <button id="btn-tutorial" class="btn" title="Tutorial: aprenda a usar cada parte do site"></button>
       <div class="conta">
         <button id="btn-conta" class="conta-btn"></button>
         <div id="menu-conta" class="menu" hidden>
           <div class="menu-info" id="conta-info"></div>
           <button id="recarregar" class="menu-item">Recarregar base</button>
+          <button id="menu-tutorial" class="menu-item">Tutorial</button>
           <button id="sair" class="menu-item perigo">Sair</button>
         </div>
       </div>

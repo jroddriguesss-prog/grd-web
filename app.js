@@ -2,6 +2,7 @@
 // Lê a mesma base que o "GRD Nuvem": login no Supabase, última publicação, base.json.gz.
 import { CONFIG } from "./config.js";
 import { ESQUEMA } from "./esquema.js";
+import { iniciarTutorial } from "./tutorial.js";
 
 const $ = (id) => document.getElementById(id);
 const POR_PAGINA = 200;
@@ -32,7 +33,18 @@ async function http(metodo, caminho, { corpo, token, bruto } = {}) {
   return bruto ? r : r.status === 204 ? null : r.json();
 }
 
-function guardar() { sessionStorage.setItem(CHAVE_SESSAO, JSON.stringify(sessao)); }
+// "Lembrar meu acesso": a sessão (nunca a senha) fica no aparelho até o usuário sair.
+// Sem a opção, ela fica só nesta aba e some ao fechar o navegador.
+const CHAVE_USUARIO = "grd-web-usuario";
+function guardar() {
+  const dados = JSON.stringify(sessao);
+  if (sessao.lembrar) { localStorage.setItem(CHAVE_SESSAO, dados); sessionStorage.removeItem(CHAVE_SESSAO); }
+  else { sessionStorage.setItem(CHAVE_SESSAO, dados); localStorage.removeItem(CHAVE_SESSAO); }
+}
+function esquecerSessao() {
+  sessionStorage.removeItem(CHAVE_SESSAO);
+  localStorage.removeItem(CHAVE_SESSAO);
+}
 
 async function tokenValido() {
   if (!sessao) throw sairComMotivo("Entre novamente.");
@@ -52,7 +64,7 @@ function uidDoToken(access) {
   return JSON.parse(atob(parte + "=".repeat((4 - (parte.length % 4)) % 4))).sub;
 }
 
-async function entrar(usuario, senha) {
+async function entrar(usuario, senha, lembrar) {
   const nome = usuario.trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,32}$/.test(nome)) throw new Error("Usuário ou senha incorretos.");
   let d;
@@ -66,21 +78,22 @@ async function entrar(usuario, senha) {
   const perfis = await http("GET", `/rest/v1/perfis?select=usuario,papel,areas,ativo&id=eq.${uidDoToken(d.access_token)}`, { token: d.access_token });
   const p = perfis[0];
   if (!p || !p.ativo) throw new Error("Usuário ou senha incorretos.");
-  sessao = { access: d.access_token, refresh: d.refresh_token, expira: Date.now() + d.expires_in * 1000, usuario: p.usuario, papel: p.papel, areas: p.areas };
+  sessao = { access: d.access_token, refresh: d.refresh_token, expira: Date.now() + d.expires_in * 1000, usuario: p.usuario, papel: p.papel, areas: p.areas, lembrar: !!lembrar };
   guardar();
+  if (lembrar) localStorage.setItem(CHAVE_USUARIO, p.usuario); else localStorage.removeItem(CHAVE_USUARIO);
 }
 
 async function sair() {
   const s = sessao;
   sessao = null; base = null; pub = null;
-  sessionStorage.removeItem(CHAVE_SESSAO);
+  esquecerSessao();
   if (s) { try { await http("POST", "/auth/v1/logout", { corpo: {}, token: s.access }); } catch { /* sem efeito */ } }
   mostrarLogin();
 }
 
 function sairComMotivo(msg) {
   sessao = null; base = null;
-  sessionStorage.removeItem(CHAVE_SESSAO);
+  esquecerSessao();
   mostrarLogin(msg);
   return new Error(msg);
 }
@@ -119,6 +132,7 @@ async function baixarBase() {
   if (!Array.isArray(tupla) || tupla.length !== 13 || !tupla[0]) throw new Error("Base publicada em formato inesperado.");
   pub = ult[0];
   base = tupla[0];
+  atualPorBase = null;
   execucoes = Array.isArray(tupla[1]) ? tupla[1] : [];
 }
 
@@ -167,6 +181,7 @@ const ICONES = {
   layers: '<path d="M2 8l10-5 10 5-10 5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17l9 5 9-5"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   folder: '<path d="M3 20V5h7l2 3h9v12z"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><circle cx="12" cy="17.3" r=".6"/>',
 };
 const ico = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONES[n] || '<rect x="4" y="4" width="16" height="16" rx="1"/>'}</svg>`;
 
@@ -188,19 +203,37 @@ const GRUPOS_INICIO = [
   ["02  •  GESTÃO E ACOMPANHAMENTO", ["Visão geral", "Auditoria", "Automações", "Indicadores", "Assistente Inteligente", "Planejamento", "Histórico", "Exportações", "Backups", "Configurações"]],
 ];
 const NA_WEB = new Set(["Visão geral", "Central de consulta", "Pendências"]);
-const disponivel = (n) => NA_WEB.has(n) && (sessao.papel === "Administrador" || sessao.papel === "Supervisor" || !sessao.areas || sessao.areas.includes(n) || sessao.papel === "Visualizador");
+// Mesmas regras do app (acesso.py) e da nuvem (pode_area): áreas marcadas no usuário valem
+// sobre as do perfil; Configurações e Backups só para o Administrador.
+const COMUM = ["Visão geral", "Central de consulta", "Rastreabilidade", "Pendências", "Envio SIGEM", "Indicadores", "Histórico", "Planejamento"];
+const POR_PAPEL = {
+  Visualizador: COMUM,
+  Operador: [...COMUM, "Emissões", "Exportações", "Assistente Inteligente"],
+  Supervisor: [...COMUM, "Emissões", "Exportações", "Assistente Inteligente", "Consolidação", "Auditoria", "Automações"],
+};
+const SO_ADMIN = new Set(["Configurações", "Backups"]);
+function permitido(n) {
+  if (!sessao) return false;
+  if (sessao.papel === "Administrador") return true;
+  if (n === "Início") return true;
+  if (SO_ADMIN.has(n)) return false;
+  if (Array.isArray(sessao.areas)) return sessao.areas.includes(n);
+  return (POR_PAPEL[sessao.papel] || []).includes(n);
+}
+const disponivel = (n) => NA_WEB.has(n) && permitido(n);
+const motivo = (n) => (!permitido(n) ? `${n} — sem permissão para o seu perfil` : `${n} — disponível apenas no app instalado`);
 
 function montarNav() {
   $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início">${ico("dashboard")}<span class="rot">Início</span></button>` +
     SECOES.map(([s, nomes]) => `<div class="nav-secao">${s}</div>` + nomes.map((n) => {
       const ok = disponivel(n);
-      return `<button class="nav-item${ok ? "" : " off"}${atual === n ? " ativo" : ""}" data-area="${n}" title="${ok ? n : n + " — disponível no app instalado"}">${ico(AREAS[n])}<span class="rot">${n}</span></button>`;
+      return `<button class="nav-item${ok ? "" : " off"}${atual === n ? " ativo" : ""}" data-area="${n}" title="${ok ? n : motivo(n)}">${ico(AREAS[n])}<span class="rot">${n}</span></button>`;
     }).join("")).join("");
   $("nav").querySelectorAll(".nav-item").forEach((b) => (b.onclick = () => irPara(b.dataset.area)));
 }
 
 function irPara(area, opcoes = {}) {
-  if (area !== "Início" && !disponivel(area)) { aviso(`${area}: disponível apenas no app instalado.`); return; }
+  if (area !== "Início" && !disponivel(area)) { aviso(motivo(area) + "."); return; }
   atual = area;
   $("trilha").textContent = "CENTRO DE CONTROLE  /  " + area.toUpperCase();
   montarNav();
@@ -216,8 +249,53 @@ function irPara(area, opcoes = {}) {
 function mostrarLogin(msg = "") {
   $("tela-app").hidden = true;
   $("tela-login").hidden = false;
-  $("erro-login").textContent = msg;
+  alertaLogin(msg);
   $("senha").value = "";
+  contarSenha();
+  const lembrado = localStorage.getItem(CHAVE_USUARIO);
+  if (lembrado) { if (!$("usuario").value) $("usuario").value = lembrado; $("lembrar").checked = true; }
+  document.title = "GRD | Acesso ao sistema";
+  abrirBoasVindas();
+  ($("usuario").value ? $("senha") : $("usuario")).focus();
+}
+
+function alertaLogin(msg) {
+  const a = $("erro-login");
+  a.textContent = msg || "";
+  a.hidden = !msg;
+  a.classList.toggle("bloqueio", /tentativas|aguarde/i.test(msg || ""));
+}
+
+// Abertura animada, igual à do app: 3 s de entrada letra a letra, 3 s parada, 2 s saindo.
+const LINHAS_BV = [[["BEM VINDO AO", "greeting"]], [["CENTRO DE CONTROLE", "title"]], [["DE", "connector"], ["GRD", "hero"]], [["CONSAG-UDA", "signature"]]];
+let bvIniciada = false;
+function abrirBoasVindas() {
+  if (bvIniciada) return;
+  bvIniciada = true;
+  const zona = $("login-zona"), bv = $("boas-vindas");
+  const total = LINHAS_BV.flat().reduce((s, [t]) => s + t.length + 1, 0) - 1;
+  let seq = 0;
+  bv.innerHTML = LINHAS_BV.map((linha) => `<div class="bv-linha">${linha.map(([texto, tipo]) => {
+    const html = `<span class="bv-${tipo}">${[...texto].map((ch) => {
+      const atraso = (2250 * seq++ / total) | 0;
+      return ch === " " ? " " : `<span class="bv-letra" style="animation-delay:${atraso}ms">${ch}</span>`;
+    }).join("")}</span>`;
+    seq++;
+    return html;
+  }).join("")}</div>`).join("");
+  const ajustar = () => bv.style.setProperty("--b", Math.max(28, Math.min(zona.clientWidth * 0.86 / 3.1, zona.clientHeight * 0.36, 188)) + "px");
+  ajustar();
+  addEventListener("resize", ajustar);
+  setTimeout(() => bv.classList.add("sai"), 6000);
+  setTimeout(() => { bv.hidden = true; $("login-estatico").classList.add("on"); }, 8000);
+  document.querySelectorAll(".check-l").forEach((l, i) => setTimeout(() => l.classList.add("on"), 400 + 500 * i));
+}
+
+const OLHO = (cortado) => `<svg viewBox="0 0 36 36"><path d="M4 18Q18 3 32 18Q18 33 4 18Z"/><circle cx="18" cy="18" r="5"/>${cortado ? '<path d="M7 29L29 7"/>' : ""}</svg>`;
+function contarSenha() {
+  const n = $("senha").value.length, c = $("contador");
+  c.textContent = n ? (n >= 8 ? `${n} / 8 ✓` : `${n} / 8`) : "";
+  c.classList.toggle("ok", n >= 8);
 }
 
 function mostrarApp() {
@@ -231,8 +309,10 @@ function mostrarApp() {
   $("conta-info").textContent = `${sessao.usuario} • ${sessao.papel}`;
   $("nav-recolher").innerHTML = ico("menu") + '<span class="rot">Navegação</span>';
   document.title = "GRD | Centro de Controle • V5.6.2 • NUVEM";
+  $("btn-tutorial").innerHTML = ico("help") + '<span class="rot-tut">Tutorial</span>';
   desenharCircuito();
   irPara(atual);
+  setTimeout(() => iniciarTutorial(irPara, { automatico: true }), 400);
 }
 
 function secao(titulo, sub, acoes = "") {
@@ -246,13 +326,15 @@ function cartao(titulo, icone, cor, valor, extra = "", acao = "", mini = false) 
     <div class="val"><span class="num" style="color:${cor}">${valor}</span><span class="extra" style="color:${cor}">${extra}</span></div></div>`;
 }
 
-function rosca(linhas, modo) {
+function rosca(linhas, modo, campoFiltro = "") {
   const total = linhas.reduce((s, [, v]) => s + v, 0);
   const r = 80, cx = 95, cy = 95, circ = 2 * Math.PI * r;
   let ini = 0;
-  const arcos = total ? linhas.map(([n, v, c]) => {
+  const filt = (n, valor) => (campoFiltro ? ` data-filtro="${campoFiltro}|${esc(valor || n)}" style="cursor:pointer"` : "");
+  const sel = (n, valor) => campoFiltro && filtro[campoFiltro] === (valor || n);
+  const arcos = total ? linhas.map(([n, v, c, valor]) => {
     const tam = circ * v / total;
-    const a = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="18" stroke-dasharray="${tam} ${circ - tam}" stroke-dashoffset="${-ini}" transform="rotate(-90 ${cx} ${cy})"><title>${esc(n)}: ${fmt(v)} (${pct(v, total)})</title></circle>`;
+    const a = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="${sel(n, valor) ? 22 : 18}" stroke-dasharray="${tam} ${circ - tam}" stroke-dashoffset="${-ini}" transform="rotate(-90 ${cx} ${cy})"${filt(n, valor)}><title>${esc(n)}: ${fmt(v)} (${pct(v, total)})${campoFiltro ? " — clique para filtrar" : ""}</title></circle>`;
     ini += tam; return a;
   }).join("") : "";
   const centro = modo === "approved" ? pct(linhas[0][1], total) : fmt(total);
@@ -260,7 +342,7 @@ function rosca(linhas, modo) {
   return `<div class="rosca"><svg viewBox="0 0 190 190"><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#2A2F37" stroke-width="18"/>${arcos}
     <text x="${cx}" y="${cy + 2}" text-anchor="middle" fill="#ECEFF3" font-size="26" font-weight="700">${centro}</text>
     <text x="${cx}" y="${cy + 24}" text-anchor="middle" fill="#A3ABB6" font-size="10">${rot}</text></svg>
-    <div class="leg">${linhas.map(([n, v, c]) => `<div class="it"><span class="q" style="background:${c}"></span><b>${esc(n)}</b><span class="mudo">${fmt(v)}  |  ${pct(v, total)}</span></div>`).join("")}</div></div>`;
+    <div class="leg">${linhas.map(([n, v, c, valor]) => `<div class="it${sel(n, valor) ? " sel" : ""}"${filt(n, valor)}${campoFiltro ? ' title="Clique para filtrar"' : ""}><span class="q" style="background:${c}"></span><b>${esc(n)}</b><span class="mudo">${fmt(v)}  |  ${pct(v, total)}</span></div>`).join("")}</div></div>`;
 }
 
 function barras100(porPasta) {
@@ -295,40 +377,163 @@ function desenharInicio() {
   const t = base.totals || {}, st = base.status_counts || {};
   const tiles = GRUPOS_INICIO.map(([g, nomes]) => `<div class="grupo-tit">${g}</div><div class="tiles">${nomes.map((n) => {
     const ok = disponivel(n);
-    return `<button class="tile${ok ? "" : " off"}" data-area="${n}" title="${ok ? n : n + " — disponível no app instalado"}">${ico(AREAS[n])}<span>${n}</span></button>`;
+    return `<button class="tile${ok ? "" : " off"}" data-area="${n}" title="${ok ? n : motivo(n)}">${ico(AREAS[n])}<span>${n}</span></button>`;
   }).join("")}</div>`).join("");
   $("conteudo").innerHTML = `<div class="pagina">
     <div class="superficie inicio-topo">
       <div style="flex:1;min-width:240px"><h2 class="titulo">Início • Central de acesso</h2>
         <div class="mudo">Controle da qualidade  •  Elétrica, Instrumentação e Telecom</div>
         <div class="mudo" style="margin-top:6px">Sessão: ${esc(sessao.usuario)} • ${esc(sessao.papel)} • acesso pela nuvem (web)</div></div>
-      <div class="estado">●  BASE PUBLICADA<br><span class="mudo" style="font-weight:400">Consolidada em ${quando(base.last_run)}<br>Publicada em ${quandoLocal(pub.criada_em)}</span></div>
+      <div class="estado" data-tour="inicio-estado">●  BASE PUBLICADA<br><span class="mudo" style="font-weight:400">Consolidada em ${quando(base.last_run)}<br>Publicada em ${quandoLocal(pub.criada_em)}</span></div>
     </div>
-    <div class="grade-cartoes">
+    <div class="grade-cartoes" data-tour="inicio-cartoes">
       ${cartao("Registros consolidados", "database", COR.amber, fmt(t.consolidated), "", "Central de consulta")}
       ${cartao("Reprovadas na última GRD", "cross", COR.red, fmt(st["REPROVADO"]), "", "Pendências|Reprovação atual")}
       ${cartao("Em análise na última GRD", "history", COR.gold, fmt(st["EM ANÁLISE"]), "", "Pendências|Em análise atual")}
       ${cartao("Alertas", "alert", COR.gold, fmt(t.pending), "", "Pendências|Todas")}
     </div>
-    <div class="superficie"><div class="linha"><h3 class="sec">Módulos do sistema</h3><span class="esp"></span><span class="mudo">${Object.keys(AREAS).length} áreas • ${NA_WEB.size} na versão web</span></div>${tiles}</div>
+    <div class="superficie" data-tour="inicio-modulos"><div class="linha"><h3 class="sec">Módulos do sistema</h3><span class="esp"></span><span class="mudo">${Object.keys(AREAS).filter(permitido).length} de ${Object.keys(AREAS).length} áreas no seu perfil • ${Object.keys(AREAS).filter(disponivel).length} na versão web</span></div>${tiles}</div>
   </div>`;
   ligarConteudo();
 }
 
+// ---------- Filtro da Visão geral: os gráficos recalculam sobre os registros filtrados ----------
+const FILTRO_VAZIO = { pasta: "Todas", taxDisc: "Todas", situacao: "Todas", grd: "", termo: "" };
+let filtro = { ...FILTRO_VAZIO };
+const SITUACOES = { "Aprovadas": "APROVADO", "Reprovadas": "REPROVADO", "Em análise": "EM ANÁLISE", "Revisar": "REVISAR" };
+const filtroAtivo = () => Object.keys(FILTRO_VAZIO).some((k) => String(filtro[k]).trim() !== String(FILTRO_VAZIO[k]));
+const chaveGrd = (v) => { const s = String(v ?? "").trim(); return /^\d+$/.test(s) ? String(Number(s)) : s.toUpperCase(); };
+const baseDe = (r) => String(r.raw[6] || r.raw[0] || "").toUpperCase();
+const estadoFonte = (r) => r.raw[r.raw.length - 1];
+const rotuloDisc = (lista) => { const d = [...new Set(lista.filter(Boolean))]; return d.length === 1 ? d[0] : d.length ? "Múltiplas" : "Não identificada"; };
+
+// Situação atual por taxonomia (operacional.current_documents): maior GRD numérica de cada taxonomia.
+let atualPorBase = null;
+function situacaoAtual() {
+  if (atualPorBase) return atualPorBase;
+  const grupos = new Map();
+  for (const r of base.consulta.records) { const k = baseDe(r); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(r); }
+  atualPorBase = new Map();
+  for (const [k, rs] of grupos) {
+    const grds = [...new Set(rs.map((r) => chaveGrd(r.raw[2])))];
+    let estado, sel = rs;
+    if (!grds.every((g) => /^\d+$/.test(g))) estado = "REVISAR ORDEM GRD";
+    else {
+      const ult = String(Math.max(...grds.map(Number)));
+      sel = rs.filter((r) => chaveGrd(r.raw[2]) === ult);
+      if (sel.some((r) => r.conflict)) estado = "REVISAR CONFLITO";
+      else if (sel.some((r) => estadoFonte(r) !== "OK")) estado = "REVISAR FONTE PENDENTE";
+      else if (new Set(sel.map((r) => String(r.raw[1]))).size !== 1) estado = "REVISAR REV NA MESMA GRD";
+      else if (new Set(sel.map((r) => r.per_grd)).size !== 1) estado = "REVISAR AP/RP";
+      else estado = sel[0].per_grd;
+    }
+    const balde = ["APROVADO", "REPROVADO", "EM ANÁLISE"].includes(estado) ? estado : "REVISAR";
+    const disc = rotuloDisc(sel.map((r) => r.raw[7]));
+    atualPorBase.set(k, { balde, pasta: disc === "ELÉTRICA" || disc === "INSTRUMENTAÇÃO" ? disc : "Outras / múltiplas" });
+  }
+  return atualPorBase;
+}
+
+function registroPassa(r) {
+  const f = filtro;
+  if (f.pasta !== "Todas" && r.raw[7] !== f.pasta) return false;
+  if (f.taxDisc !== "Todas" && r.raw[10] !== f.taxDisc) return false;
+  if (f.situacao !== "Todas" && situacaoAtual().get(baseDe(r))?.balde !== SITUACOES[f.situacao]) return false;
+  if (f.grd.trim() && !String(r.raw[2]).split(",").some((g) => chaveGrd(g) === chaveGrd(f.grd))) return false;
+  const tm = dobrar(f.termo.trim());
+  return !tm || dobrar(r.raw[0]).includes(tm) || dobrar(r.tag).includes(tm) || dobrar(r.raw[5]).includes(tm);
+}
+// Alertas: pasta e GRD filtram direto; situação e disciplina da taxonomia valem pela taxonomia do alerta
+// (alertas técnicos sem taxonomia saem quando esses filtros estão ativos).
+function pendenciaPassa(p, bases) {
+  const f = filtro;
+  if (f.pasta !== "Todas" && p.discipline !== f.pasta) return false;
+  if (f.grd.trim() && !String(p.grd).split(",").some((g) => chaveGrd(g) === chaveGrd(f.grd))) return false;
+  if (f.situacao !== "Todas" || f.taxDisc !== "Todas") {
+    const chave = Array.isArray(p.identity) && p.identity[0] ? String(p.identity[0]).toUpperCase() : "";
+    if (!chave || !bases.has(chave)) return false;
+  }
+  const tm = dobrar(f.termo.trim());
+  return !tm || [p.tax, p.tag, p.comment, p.detail].some((v) => dobrar(v).includes(tm));
+}
+
+// Mesmos números do app quando não há filtro; recalculados sobre o filtro quando há.
+function indicadores() {
+  const m = base;
+  if (!filtroAtivo()) {
+    const ent = {}; (m.deliveries || []).forEach((d) => (ent[d.state] = (ent[d.state] || 0) + 1));
+    return { t: m.totals || {}, st: m.status_counts || {}, fc: m.folder_counts || {}, sbf: m.status_by_folder || {}, ent, recs: m.consulta.records.length };
+  }
+  const atual = situacaoAtual();
+  const recs = m.consulta.records.filter(registroPassa), oficiais = recs.filter((r) => !r.conflict);
+  const bases = new Set(recs.map(baseDe));
+  const st = {}, sbf = {}, fc = {};
+  for (const k of bases) { const a = atual.get(k); if (!a) continue; st[a.balde] = (st[a.balde] || 0) + 1; (sbf[a.pasta] ||= {})[a.balde] = (sbf[a.pasta][a.balde] || 0) + 1; }
+  oficiais.forEach((r) => (fc[r.raw[7]] = (fc[r.raw[7]] || 0) + 1));
+  const pend = m.pending.filter((p) => pendenciaPassa(p, bases)), cat = {};
+  pend.forEach((p) => (cat[p.category] = (cat[p.category] || 0) + 1));
+  const tele = oficiais.filter((r) => r.raw[10] === "TELECOM");
+  const ent = {}; (m.deliveries || []).filter((d) => d.record && registroPassa(d.record)).forEach((d) => (ent[d.state] = (ent[d.state] || 0) + 1));
+  return {
+    t: {
+      consolidated: oficiais.length, documents: bases.size, grds: new Set(oficiais.map((r) => chaveGrd(r.raw[2]))).size,
+      sources: new Set(recs.map((r) => r.raw[8])).size, pending: pend.length, conflicts: cat["Chave conflitante"] || 0,
+      errors: cat["Erro de leitura"] || 0, missing: cat["Ausente pendente"] || 0,
+      telecom: tele.length, telecom_ele: tele.filter((r) => r.raw[7] === "ELÉTRICA").length, telecom_ins: tele.filter((r) => r.raw[7] === "INSTRUMENTAÇÃO").length,
+    }, st, fc, sbf, ent, recs: recs.length,
+  };
+}
+
+function barraFiltro() {
+  const recs = base.consulta.records;
+  const taxDiscs = ["Todas", ...[...new Set(recs.map((r) => r.raw[10]).filter(Boolean))].sort()];
+  const ativos = Object.keys(FILTRO_VAZIO).filter((k) => String(filtro[k]).trim() !== String(FILTRO_VAZIO[k]));
+  const nomes = { pasta: "Pasta", taxDisc: "Disc. taxonomia", situacao: "Situação", grd: "GRD", termo: "Pesquisa" };
+  return `<div class="superficie filtros" data-tour="filtros" style="padding:8px">
+      <label>Disciplina da pasta<select id="f-pasta">${opcoes(["Todas", "ELÉTRICA", "INSTRUMENTAÇÃO"], filtro.pasta)}</select></label>
+      <label>Disciplina da taxonomia<select id="f-tax">${opcoes(taxDiscs, filtro.taxDisc)}</select></label>
+      <label>Situação atual<select id="f-sit">${opcoes(["Todas", ...Object.keys(SITUACOES)], filtro.situacao)}</select></label>
+      <label>GRD<input id="f-grd" type="text" placeholder="ex.: 00405" value="${esc(filtro.grd)}" style="min-width:100px;width:110px"></label>
+      <label style="flex:1">Pesquisar<input id="f-termo" type="search" placeholder="Taxonomia, TAG ou comentário" value="${esc(filtro.termo)}"></label>
+      <button class="btn" id="f-limpar" ${ativos.length ? "" : "disabled"}>Limpar filtros</button>
+    </div>
+    ${ativos.length ? `<div class="filtro-ativo">${ico("search")}<span>Filtro ativo — gráficos e cartões recalculados: ${ativos.map((k) => `<b>${nomes[k]}: ${esc(filtro[k])}</b>`).join(" • ")}</span></div>` : ""}`;
+}
+
+function ligarFiltro() {
+  const aplicar = () => {
+    filtro = { pasta: $("f-pasta").value, taxDisc: $("f-tax").value, situacao: $("f-sit").value, grd: $("f-grd").value, termo: $("f-termo").value };
+    const foco = document.activeElement?.id, pos = document.activeElement?.selectionStart;
+    const rolagem = $("conteudo").scrollTop;
+    desenharVisao();
+    $("conteudo").scrollTop = rolagem;
+    if (foco && $(foco)) { $(foco).focus(); if (pos != null && $(foco).setSelectionRange) try { $(foco).setSelectionRange(pos, pos); } catch { /* select */ } }
+  };
+  let atraso;
+  ["f-pasta", "f-tax", "f-sit"].forEach((id) => $(id).addEventListener("change", aplicar));
+  ["f-grd", "f-termo"].forEach((id) => $(id).addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(aplicar, 350); }));
+  $("f-limpar").onclick = () => { filtro = { ...FILTRO_VAZIO }; desenharVisao(); };
+  // Clique numa fatia/legenda aplica o filtro correspondente.
+  $("conteudo").querySelectorAll("[data-filtro]").forEach((el) => (el.onclick = () => {
+    const [campo, valor] = el.dataset.filtro.split("|");
+    filtro[campo] = filtro[campo] === valor ? FILTRO_VAZIO[campo] : valor;
+    const rolagem = $("conteudo").scrollTop; desenharVisao(); $("conteudo").scrollTop = rolagem;
+  }));
+}
+
 function desenharVisao() {
-  const m = base, t = m.totals || {}, st = m.status_counts || {};
+  const m = base, { t, st, fc, sbf, ent } = indicadores(), ativo = filtroAtivo();
   const total = ["APROVADO", "REPROVADO", "EM ANÁLISE", "REVISAR"].reduce((s, k) => s + (st[k] || 0), 0);
-  const fc = m.folder_counts || {};
-  const ent = {}; (m.deliveries || []).forEach((d) => (ent[d.state] = (ent[d.state] || 0) + 1));
   const saude = [["pending", "Alertas", "Todas"], ["conflicts", "Conflitos", "Chave conflitante"], ["errors", "Erros de leitura", "Erro de leitura"], ["missing", "Arquivos ausentes", "Ausente pendente"]];
   const tecnico = ["errors", "conflicts", "missing"].some((k) => t[k]);
   $("conteudo").innerHTML = `<div class="pagina">
     ${secao("Visão geral", "Indicadores do último estado confirmado no SQLite", recarregarBtn)}
     <div class="mudo" style="margin-top:-7px">Banco confirmado: ${quando(m.last_run)}  |  publicado na nuvem em ${quandoLocal(pub.criada_em)}</div>
+    ${barraFiltro()}
     <div class="superficie linha" style="padding:8px;align-self:flex-start"><h3 class="sec" style="margin-right:12px">Acesso rápido</h3>
       <button class="btn primario" data-ir="Central de consulta">${ico("search")}Central de consulta</button>
       <button class="btn" data-ir="Pendências|Todas">${ico("alert")}Pendências</button></div>
-    <div class="grade-cartoes">
+    <div class="grade-cartoes" data-tour="visao-cartoes">
       ${cartao("Registros consolidados", "database", COR.amber, fmt(t.consolidated), "", "Central de consulta")}
       ${cartao("Taxonomias distintas", "layers", COR.amber, fmt(t.documents), "", "Central de consulta")}
       ${cartao("GRDs distintas no consolidado", "files", COR.amber, fmt(t.grds), fmt(t.sources) + " fontes", "Central de consulta")}
@@ -338,29 +543,30 @@ function desenharVisao() {
     </div>
     <div class="grade-3">
       <div class="superficie bloco"><h3 class="sec">Situação atual das taxonomias</h3>
-        ${rosca([["Aprovadas", st["APROVADO"] || 0, COR.green], ["Reprovadas", st["REPROVADO"] || 0, COR.red], ["Em análise", st["EM ANÁLISE"] || 0, COR.gold], ["Revisar", st["REVISAR"] || 0, COR.muted]], "approved")}
+        ${rosca([["Aprovadas", st["APROVADO"] || 0, COR.green], ["Reprovadas", st["REPROVADO"] || 0, COR.red], ["Em análise", st["EM ANÁLISE"] || 0, COR.gold], ["Revisar", st["REVISAR"] || 0, COR.muted]], "approved", "situacao")}
         <div class="mudo">Revisar: ${fmt(st["REVISAR"])} | última GRD entre revisões</div></div>
       <div class="superficie bloco"><h3 class="sec">Distribuição por pasta de origem</h3>
-        ${rosca([["Elétrica", fc["ELÉTRICA"] || 0, COR.amber], ["Instrumentação", fc["INSTRUMENTAÇÃO"] || 0, COR.blue]], "total")}
+        ${rosca([["Elétrica", fc["ELÉTRICA"] || 0, COR.amber, "ELÉTRICA"], ["Instrumentação", fc["INSTRUMENTAÇÃO"] || 0, COR.blue, "INSTRUMENTAÇÃO"]], "total", "pasta")}
         <div class="mudo">Telecom: ${fmt(t.telecom)}  •  ${fmt(t.telecom_ele)} em Elétrica / ${fmt(t.telecom_ins)} em Instrumentação</div></div>
       <div class="superficie bloco"><h3 class="sec">Aprovados no OneDrive • SIGEM</h3>
         ${rosca([["Postados", ent["POSTADO"] || 0, COR.green], ["Aguardando envio", ent["AGUARDANDO ENVIO"] || 0, COR.gold], ["Recusados", ent["RECUSADO SIGEM"] || 0, COR.red], ["Verificar", ent["VERIFICAR SIGEM"] || 0, COR.muted]], "delivery")}</div>
     </div>
     <div class="mudo">Comparação da mesma revisão • ${esc(m.delivery_note || "Consulta SIGEM ainda não carregada.")}</div>
     <div class="grade-3">
-      <div class="superficie bloco" style="gap:7px"><div class="linha"><h3 class="sec">Saúde do sistema</h3><span class="esp"></span><button class="btn" data-ir="Pendências|Todas">${ico("alert")}Pendências</button></div>
+      <div class="superficie bloco" data-tour="saude" style="gap:7px"><div class="linha"><h3 class="sec">Saúde do sistema</h3><span class="esp"></span><button class="btn" data-ir="Pendências|Todas">${ico("alert")}Pendências</button></div>
         <div class="mudo">${tecnico ? "Há ocorrências técnicas a revisar" : "Sem erros de leitura, conflitos ou ausências"}</div>
         <div class="grade-2">${saude.map(([k, n, cat]) => { const v = t[k] || 0, c = k === "pending" ? COR.gold : v ? COR.red : COR.green; return cartao(n, k === "pending" ? "alert" : "check", c, fmt(v), "", "Pendências|" + cat, true); }).join("")}</div>
         <div class="mudo">Alertas podem se sobrepor; não são necessariamente itens distintos.</div></div>
       <div class="superficie bloco" style="gap:7px"><h3 class="sec">Aprovação por disciplina de origem</h3>
-        <div class="mudo">Última GRD de cada taxonomia • entre revisões</div>${barras100(m.status_by_folder || {})}</div>
+        <div class="mudo">Última GRD de cada taxonomia • entre revisões</div>${barras100(sbf)}</div>
       <div class="superficie bloco" style="gap:5px"><h3 class="sec">Atividade recente</h3>
-        <div class="mudo">Registros consolidados por execução • últimas 12</div>${tendencia()}
+        <div class="mudo">Registros consolidados por execução • últimas 12${ativo ? " • histórico geral, não muda com o filtro" : ""}</div>${tendencia()}
         <div class="mudo">${execucoes.length ? "Última execução: " + quando(execucoes[0][1]) + ` | ${fmt(execucoes[0][3]?.["Arquivos lidos"])} lidos / ${fmt(execucoes[0][3]?.["Arquivos sem alteração"])} sem alteração` : "Ainda sem execução confirmada"}</div></div>
     </div>
     <div class="nota">${[base.consulta.sigem_note, ...(base.consulta.extra_notes || [])].filter(Boolean).map(esc).join("<br>")}</div>
   </div>`;
   ligarConteudo();
+  ligarFiltro();
 }
 
 // ---------- Tabelas paginadas com seleção e detalhe (como no app) ----------
@@ -390,7 +596,7 @@ function desenharConsulta({ termo = "", status = "" } = {}) {
   const atuais = ["Todos", ...new Set(recs.map((r) => r.latest).filter(Boolean))];
   $("conteudo").innerHTML = `<div class="pagina" style="gap:7px">
     ${secao("Central de consulta", "Pesquisa somente leitura • base publicada")}
-    <div class="superficie filtros" style="padding:8px">
+    <div class="superficie filtros" data-tour="filtros" style="padding:8px">
       <label style="flex:4">Pesquisar<input id="c-termo" type="search" placeholder="Taxonomia, TAG ou comentário" value="${esc(termo)}"></label>
       <label style="flex:1">GRD exata<input id="c-grd" type="text" placeholder="ex.: 00405" style="min-width:110px"></label>
       <label>Disciplina da pasta<select id="c-disc">${opcoes(discs)}</select></label>
@@ -400,7 +606,7 @@ function desenharConsulta({ termo = "", status = "" } = {}) {
       <button class="btn" id="c-limpar">Limpar filtros</button>
       <button class="btn primario" id="c-ir">${ico("search")}Pesquisar</button>
     </div>
-    <div class="linha"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div></div>
+    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div></div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre></div>`;
   const aplicar = (pag = 0) => {
@@ -430,14 +636,14 @@ const CATEGORIAS = ["Reprovação atual", "Em análise atual", "Status atual a r
 function desenharPendencias({ categoria = "Operacionais" } = {}) {
   $("conteudo").innerHTML = `<div class="pagina" style="gap:9px">
     ${secao("Central de pendências", "Última GRD por taxonomia • alertas técnicos disponíveis em categorias separadas", recarregarBtn)}
-    <div class="superficie filtros" style="padding:10px;max-width:1080px">
+    <div class="superficie filtros" data-tour="filtros" style="padding:10px;max-width:1080px">
       <label>Categoria<select id="p-cat" style="min-width:234px">${opcoes(["Operacionais", "Todas", ...CATEGORIAS], categoria)}</select></label>
       <label>Disciplina<select id="p-disc" style="min-width:170px">${opcoes(["Todas", "ELÉTRICA", "INSTRUMENTAÇÃO", "Múltiplas", "Não identificada"])}</select></label>
       <label style="flex:1">Pesquisar<input id="p-termo" type="search" placeholder="Taxonomia, TAG, GRD ou texto"></label>
       <button class="btn primario" id="p-ir">${ico("search")}Filtrar</button>
       <button class="btn" id="p-limpar">Limpar filtros</button>
     </div>
-    <div class="linha"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div></div>
+    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div></div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre></div>`;
   const aplicar = (pag = 0) => {
@@ -500,15 +706,16 @@ async function carregar() {
 $("form-login").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   $("entrar").disabled = true;
-  $("erro-login").textContent = "";
+  alertaLogin("");
   try {
     carregando("Entrando…");
-    await entrar($("usuario").value, $("senha").value);
+    await entrar($("usuario").value, $("senha").value, $("lembrar").checked);
     $("senha").value = "";
+    contarSenha();
     atual = "Início";
     await carregar();
   } catch (e) {
-    $("erro-login").textContent = e.message;
+    alertaLogin(e.message);
   } finally {
     $("entrar").disabled = false;
     carregando("");
@@ -516,6 +723,8 @@ $("form-login").addEventListener("submit", async (ev) => {
 });
 $("sair").onclick = () => { $("menu-conta").hidden = true; sair(); };
 $("recarregar").onclick = () => { $("menu-conta").hidden = true; carregar(); };
+$("btn-tutorial").onclick = () => iniciarTutorial(irPara);
+$("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; iniciarTutorial(irPara); };
 $("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; };
 document.addEventListener("click", (e) => { if (!$("menu-conta").contains(e.target)) $("menu-conta").hidden = true; });
 $("nav-recolher").onclick = () => $("lateral").classList.toggle("recolhida");
@@ -526,6 +735,22 @@ const buscaGlobal = () => {
 $("busca-global").addEventListener("keydown", (e) => { if (e.key === "Enter") buscaGlobal(); });
 $("btn-busca").onclick = buscaGlobal;
 
-// Sessão da aba atual (fecha ao fechar o navegador).
-try { sessao = JSON.parse(sessionStorage.getItem(CHAVE_SESSAO) || "null"); } catch { sessao = null; }
+// Login: mostrar/ocultar senha, contador, Caps Lock.
+$("olho").innerHTML = OLHO(false);
+$("olho").onclick = () => {
+  const mostrar = $("senha").type === "password";
+  $("senha").type = mostrar ? "text" : "password";
+  $("olho").innerHTML = OLHO(mostrar);
+  $("olho").title = mostrar ? "Ocultar senha" : "Mostrar senha";
+};
+$("senha").addEventListener("input", () => { contarSenha(); alertaLogin(""); });
+$("usuario").addEventListener("input", () => alertaLogin(""));
+const verCaps = (e) => { if (e.getModifierState) $("caps").hidden = !(e.getModifierState("CapsLock") && document.activeElement === $("senha")); };
+$("senha").addEventListener("keyup", verCaps);
+$("senha").addEventListener("keydown", verCaps);
+$("senha").addEventListener("blur", () => ($("caps").hidden = true));
+$("usuario").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("senha").focus(); } });
+
+// Sessão lembrada no aparelho ou só desta aba.
+try { sessao = JSON.parse(localStorage.getItem(CHAVE_SESSAO) || sessionStorage.getItem(CHAVE_SESSAO) || "null"); } catch { sessao = null; }
 if (sessao) carregar(); else mostrarLogin();
