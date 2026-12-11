@@ -4,74 +4,74 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>GRD | Centro de Controle — Web</title>
+<title>GRD | Centro de Controle • V5.6.2 • WEB</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="topo">
-  <div class="marca">
-    <span class="sobre">CONTROLE DA QUALIDADE</span>
-    <strong>GRD | CENTRO DE CONTROLE</strong>
-    <span class="sub">Consulta web · somente leitura</span>
-  </div>
-  <div id="sessao" class="sessao" hidden>
-    <span id="quem"></span>
-    <button id="sair" class="secundario">Sair</button>
-  </div>
-</header>
-
-<main>
-  <section id="tela-login" class="cartao login">
-    <h1>Entrar</h1>
-    <p class="mudo">Use o mesmo usuário e senha do <b>GRD Nuvem</b>.</p>
+<!-- Login (mesma identidade da tela de acesso do app) -->
+<section id="tela-login" class="login-fundo">
+  <div class="login-cartao">
+    <div class="login-marca">
+      <span class="kicker">CONTROLE DA QUALIDADE DOCUMENTAL · ELÉTRICA E INSTRUMENTAÇÃO</span>
+      <h1>CENTRO DE CONTROLE DE GRD</h1>
+      <span class="login-nome">GRD | CENTRO DE CONTROLE</span>
+      <span class="mudo">ELÉTRICA · INSTRUMENTAÇÃO · TELECOM</span>
+    </div>
     <form id="form-login" autocomplete="on">
-      <label>Usuário<input id="usuario" name="username" autocomplete="username" placeholder="ex.: nome.sobrenome" required></label>
+      <label>Usuário<input id="usuario" name="username" autocomplete="username" placeholder="nome.sobrenome" required></label>
       <label>Senha<input id="senha" name="password" type="password" autocomplete="current-password" required></label>
-      <button type="submit" id="entrar">Entrar</button>
+      <button type="submit" id="entrar" class="primario">Entrar</button>
       <p id="erro-login" class="erro" role="alert"></p>
+      <p class="mudo pequeno">Mesmo usuário e senha do <b>GRD Nuvem</b>. Consulta somente leitura.</p>
     </form>
-  </section>
+  </div>
+</section>
 
-  <section id="tela-app" hidden>
-    <div class="faixa">
-      <nav class="abas" role="tablist">
-        <button class="aba ativa" data-aba="visao">Visão geral</button>
-        <button class="aba" data-aba="consulta">Central de consulta</button>
-        <button class="aba" data-aba="pendencias">Pendências</button>
-      </nav>
-      <div class="estado"><span id="carimbo" class="mudo"></span><button id="recarregar" class="secundario">Recarregar</button></div>
+<!-- Aplicação -->
+<div id="tela-app" class="app" hidden>
+  <header class="cabecalho">
+    <div class="marca">
+      <span class="kicker">CONTROLE DA QUALIDADE &nbsp;/&nbsp; RNEST</span>
+      <strong>GRD | CENTRO DE CONTROLE</strong>
+      <span class="mudo">ELÉTRICA &nbsp;·&nbsp; INSTRUMENTAÇÃO &nbsp;·&nbsp; TELECOM</span>
     </div>
-    <p id="aviso" class="aviso" hidden></p>
+    <svg class="circuito" id="circuito" aria-hidden="true"></svg>
+    <div class="chip"><span>GRD</span><small>V5.6.2</small></div>
+  </header>
 
-    <div id="aba-visao" class="painel"></div>
-
-    <div id="aba-consulta" class="painel" hidden>
-      <div class="filtros">
-        <input id="c-termo" type="search" placeholder="Pesquisar taxonomia, TAG, GRD ou comentário">
-        <select id="c-disc"><option value="">Todas as disciplinas</option><option>ELÉTRICA</option><option>INSTRUMENTAÇÃO</option></select>
-        <select id="c-status"><option value="">Todos os status</option><option>APROVADO</option><option>REPROVADO</option><option>EM ANÁLISE</option><option>REVISAR</option></select>
+  <div class="barra-topo">
+    <div class="trilha" id="trilha">CENTRO DE CONTROLE &nbsp;/&nbsp; INÍCIO</div>
+    <div class="acoes-topo">
+      <input id="busca-global" type="search" placeholder="Pesquisa: TAG, GRD ou taxonomia">
+      <button id="btn-busca" class="icone-btn" title="Pesquisar"></button>
+      <div class="conta">
+        <button id="btn-conta" class="conta-btn"></button>
+        <div id="menu-conta" class="menu" hidden>
+          <div class="menu-info" id="conta-info"></div>
+          <button id="recarregar" class="menu-item">Recarregar base</button>
+          <button id="sair" class="menu-item perigo">Sair</button>
+        </div>
       </div>
-      <p id="c-contagem" class="mudo"></p>
-      <div class="tabela-rolagem"><table id="c-tabela"></table></div>
-      <div class="paginas" id="c-paginas"></div>
     </div>
+  </div>
 
-    <div id="aba-pendencias" class="painel" hidden>
-      <div class="filtros">
-        <input id="p-termo" type="search" placeholder="Pesquisar taxonomia, TAG, GRD ou comentário">
-        <select id="p-cat"><option value="">Todas as categorias</option></select>
-        <select id="p-disc"><option value="">Todas as disciplinas</option><option>ELÉTRICA</option><option>INSTRUMENTAÇÃO</option></select>
-      </div>
-      <p id="p-contagem" class="mudo"></p>
-      <div class="tabela-rolagem"><table id="p-tabela"></table></div>
-      <div class="paginas" id="p-paginas"></div>
-    </div>
-  </section>
+  <div class="corpo">
+    <aside class="lateral" id="lateral">
+      <button class="nav-titulo" id="nav-recolher"><span class="ico" data-ico="menu"></span>Navegação</button>
+      <nav id="nav"></nav>
+      <div class="lateral-rodape">● &nbsp;Nuvem</div>
+    </aside>
+    <main class="conteudo" id="conteudo"></main>
+  </div>
 
-  <div id="carregando" class="carregando" hidden><div class="giro"></div><span id="carregando-txt">Carregando…</span></div>
-</main>
+  <footer class="rodape">
+    <span>●&nbsp; NUVEM &nbsp;|&nbsp; CONSULTA DA BASE PUBLICADA &nbsp;|&nbsp; SOMENTE LEITURA</span>
+    <span class="mudo">Pronto &nbsp; V5.6.2 &nbsp;/&nbsp; Web</span>
+  </footer>
+</div>
 
-<footer class="rodape">● NUVEM | CONSULTA DA BASE PUBLICADA | SOMENTE LEITURA</footer>
+<div id="carregando" class="carregando" hidden><div class="giro"></div><span id="carregando-txt">Carregando…</span></div>
+<div id="avisos" class="avisos"></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>
