@@ -298,7 +298,7 @@ function irPara(area, opcoes = {}) {
   else if (area === "Assistente Inteligente") desenharAssistente();
   else if (area === "Automações") desenharAutomacoes();
   else if (area === "Backups") desenharBackups();
-  else if (area === "Configurações") desenharConfiguracoes();
+  else if (area === "Configurações") desenharConfiguracoes(opcoes);
   // Faixa fora do conteúdo: telas que carregam depois não a apagam.
   let faixa = $("faixa-manut");
   if (!faixa) { faixa = document.createElement("div"); faixa.id = "faixa-manut"; faixa.className = "faixa-manut"; $("conteudo").before(faixa); }
@@ -374,6 +374,7 @@ function mostrarApp() {
   $("btn-tutorial").innerHTML = ico("help") + '<span class="rot-tut">Tutorial</span>';
   desenharCircuito();
   irPara(atual);
+  iniciarAlertas();
   setTimeout(() => iniciarTutorial(irPara, { automatico: true }), 400);
 }
 
@@ -1147,6 +1148,49 @@ async function pedir(tipo, dados, rotulo, aoConcluir) {
   if (fim.estado === "CONCLUÍDO" && aoConcluir) await aoConcluir(fim);
   return fim;
 }
+// ---------------- Alertas (somente Administrador) ----------------
+// O notebook envia o que ele detecta (publicação, rede das planilhas, automações, pedidos com falha);
+// "notebook sem sinal" é calculado aqui, porque um notebook desligado não consegue avisar.
+let alertasAtuais = [], alertasEm = "", alertasChecados = 0, alertasConhecidos = null;
+async function verificarAlertas(forcar = false) {
+  if (!sessao || !souAdmin() || $("tela-app").hidden) return;
+  if (!forcar && (document.hidden || Date.now() - alertasChecados < 60000)) return;
+  alertasChecados = Date.now();
+  let esp = null;
+  try { await lerNotebook(); esp = await lerEspelho("alertas"); } catch { return; /* sem rede: mantém o que já estava */ }
+  const lista = [];
+  if (!notebookOnline()) lista.push({ nivel: "erro", titulo: "Notebook sem sinal",
+    detalhe: "A ponte do notebook não responde há mais de 3 minutos (desligado, sem internet ou fora da rede). Pedidos ficam na fila e a consolidação/publicação automática não roda." + (esp ? " Os demais alertas abaixo são de quando ele foi visto." : ""),
+    desde: notebook ? quandoLocal(notebook.visto_em) : "" });
+  lista.push(...(esp?.lista || []));
+  alertasAtuais = lista; alertasEm = esp?._em || "";
+  // Avisa só o que é novo desde a última conferência (não repete a cada 2 minutos).
+  const chaves = new Set(lista.map((a) => a.titulo));
+  if (alertasConhecidos) lista.filter((a) => !alertasConhecidos.has(a.titulo)).forEach((a) => aviso(`${a.nivel === "erro" ? "✖" : "⚠"} Alerta: ${a.titulo}. Veja em Configurações › Alertas.`));
+  alertasConhecidos = chaves;
+  desenharSino();
+}
+function desenharSino() {
+  const b = $("btn-alertas");
+  if (!b) return;
+  b.hidden = !souAdmin();
+  const n = alertasAtuais.length, erro = alertasAtuais.some((a) => a.nivel === "erro");
+  b.classList.toggle("tem", n > 0); b.classList.toggle("erro", erro);
+  b.innerHTML = ico("alert") + (n ? `<span class="alerta-num">${n}</span>` : "");
+  b.title = n ? `${n} alerta(s): ${alertasAtuais.map((a) => a.titulo).join(" • ")}` : "Sem alertas no sistema";
+}
+let alertasIniciados = false;
+function iniciarAlertas() {
+  desenharSino();
+  if (!souAdmin()) return;
+  verificarAlertas(true);
+  if (alertasIniciados) return;
+  alertasIniciados = true;
+  $("btn-alertas").onclick = () => irPara("Configurações", { aba: "Alertas" });
+  setInterval(() => verificarAlertas(), 2 * 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) verificarAlertas(); });
+}
+
 const semEspelho = (titulo, sub, oque) => `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie mudo">
   ${oque} ainda não foi enviado pelo notebook. Isso acontece assim que a ponte roda (tarefa "GRD Pedidos Nuvem", sempre de plantão com o notebook ligado).<br><br>${seloNotebook()}</div></div>`;
 
@@ -1526,11 +1570,13 @@ async function funcaoUsuarios(corpo) {
   if (!r.ok) throw new Error(d.erro || "Função de usuários indisponível (HTTP " + r.status + ").");
   return d;
 }
-function desenharConfiguracoes() {
+function desenharConfiguracoes(opcoes = {}) {
   const admin = souAdmin();
+  const lista = ["Minha conta", ...(admin ? ["Alertas", "Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"];
+  const inicial = lista.includes(opcoes.aba) ? opcoes.aba : "Minha conta";
   $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
-    ${admin ? secao("Configurações", "Conta, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha e pedidos ao notebook")}
-    ${abas(["Minha conta", ...(admin ? ["Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"], "Minha conta")}
+    ${admin ? secao("Configurações", "Conta, alertas, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha e pedidos ao notebook")}
+    ${abas(lista, inicial)}
     <div id="cf-corpo"></div></div>`;
   ligarConteudo();
   const corpo = $("cf-corpo");
@@ -1560,6 +1606,17 @@ function desenharConfiguracoes() {
         } catch (e) { aviso(e.detalhe || e.message); }
         finally { $("cf-trocar").disabled = false; }
       };
+    },
+    "Alertas": async () => {
+      corpo.innerHTML = `<div class="superficie mudo">Verificando…</div>`;
+      await verificarAlertas(true);
+      if (!corpo.isConnected) return;
+      const cor = { erro: COR.red, atencao: COR.gold };
+      corpo.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><div class="linha"><h3 class="sec">Alertas do sistema</h3><span class="esp"></span>${seloNotebook()}<button class="btn" id="al-verificar">${ico("refresh")}Verificar agora</button></div>
+        <div class="mudo">Problemas que impedem a base de ficar atualizada ou as ações de rodar. O sino no topo mostra quantos há; ele confere sozinho a cada 2 minutos enquanto o app está aberto.${alertasEm ? ` Situação enviada pelo notebook ${quandoLocal(alertasEm)}.` : ""}</div>
+        ${alertasAtuais.length ? alertasAtuais.map((a) => `<div class="alerta-item ${a.nivel}" style="--c:${cor[a.nivel] || COR.gold}"><b>${a.nivel === "erro" ? "✖" : "⚠"} ${esc(a.titulo)}</b>${a.desde ? `<span class="mudo"> • desde ${esc(a.desde)}</span>` : ""}<div>${esc(a.detalhe)}</div></div>`).join("")
+          : `<div class="alerta-item ok" style="--c:${COR.green}"><b>✓ Nenhum alerta</b><div>Notebook com sinal; publicação automática, rede das planilhas, automações e pedidos sem problemas; nenhuma GRD fora da consolidação por conflito ou planilha ausente.</div></div>`}</div>`;
+      $("al-verificar").onclick = () => telas["Alertas"]();
     },
     "Usuários": async () => {
       corpo.innerHTML = `<div class="superficie mudo">Carregando usuários…</div>`;
@@ -1645,7 +1702,7 @@ function desenharConfiguracoes() {
   $("conteudo").querySelectorAll(".aba-btn").forEach((b) => (b.onclick = () => {
     $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); telas[b.dataset.aba]();
   }));
-  telas["Minha conta"]();
+  telas[inicial]();
 }
 
 function ligarConteudo() {
@@ -1759,6 +1816,44 @@ $("menu-instalar").onclick = instalarApp;
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharGuia(); });
 atualizarInstalar();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => { /* sem app instalável: o site funciona igual */ });
+
+// =====================================================================================
+// Nova versão publicada: compara a "impressão" (ETag/Last-Modified) dos arquivos do site
+// com a do momento em que esta tela abriu. Mudou → faixa para atualizar quando o usuário quiser
+// (não recarrega sozinho, para ninguém perder o que está digitando).
+// =====================================================================================
+const ARQ_VERSAO = ["index.html", "app.js", "style.css", "assistente.js", "tutorial.js", "esquema.js", "config.js"];
+let versaoAberta = null, versaoChecada = 0;
+async function impressaoSite() {
+  const partes = await Promise.all(ARQ_VERSAO.map(async (f) => {
+    const r = await fetch(f, { method: "HEAD", cache: "no-store" });
+    if (!r.ok) throw new Error(f);
+    return `${f}:${r.headers.get("etag") || r.headers.get("last-modified") || r.headers.get("content-length")}`;
+  }));
+  return partes.join("|");
+}
+function mostrarFaixaVersao() {
+  if ($("faixa-versao")) return;
+  const d = document.createElement("div");
+  d.id = "faixa-versao"; d.className = "faixa-versao"; d.setAttribute("role", "status");
+  d.innerHTML = `<span>⬆ <b>Nova versão do GRD disponível.</b> Salve o que estiver editando e atualize.</span>
+    <button class="btn primario" id="versao-atualizar">Atualizar agora</button><button class="btn" id="versao-depois" title="Lembrar de novo em 30 minutos">Depois</button>`;
+  document.body.appendChild(d);
+  $("versao-atualizar").onclick = () => location.reload();
+  $("versao-depois").onclick = () => { d.remove(); setTimeout(verificarVersao, 30 * 60000); };
+}
+async function verificarVersao() {
+  if (document.hidden || !navigator.onLine || Date.now() - versaoChecada < 60000) return;
+  versaoChecada = Date.now();
+  try {
+    const atualV = await impressaoSite();
+    if (versaoAberta === null) versaoAberta = atualV;
+    else if (atualV !== versaoAberta) mostrarFaixaVersao();
+  } catch { /* sem rede ou arquivo em envio: tenta na próxima */ }
+}
+verificarVersao();
+setInterval(verificarVersao, 5 * 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) verificarVersao(); });
 $("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; };
 document.addEventListener("click", (e) => { if (!$("menu-conta").contains(e.target)) $("menu-conta").hidden = true; });
 $("nav-recolher").onclick = () => $("lateral").classList.toggle("recolhida");

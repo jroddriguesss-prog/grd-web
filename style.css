@@ -333,6 +333,20 @@ button.evento:hover{border-color:var(--amber)}
 .chip-ex:hover{border-color:var(--amber);color:var(--amber2)}
 @media (max-width:900px){.quadro{grid-template-columns:repeat(4,240px)}.ba{grid-template-columns:110px 1fr auto}}
 
+/* Alertas (sino no topo e aba em Configurações) */
+.alerta-btn{position:relative;padding:6px 9px;color:var(--muted)}
+.alerta-btn.tem{color:var(--amber2);border-color:#5A4A2C}
+.alerta-btn.erro{color:var(--red);border-color:#6B3434;background:#2A1C1E}
+.alerta-num{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--amber);color:var(--ink);font-size:11px;font-weight:800;line-height:18px;text-align:center}
+.alerta-btn.erro .alerta-num{background:var(--red)}
+.alerta-item{border:1px solid var(--line);border-left:4px solid var(--c);border-radius:4px;padding:9px 12px;background:#15181C;display:grid;gap:3px}
+.alerta-item>b{color:var(--c)}
+
+/* Nova versão disponível */
+.faixa-versao{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:250;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  background:#241D10;border:1px solid var(--amber);border-radius:4px;padding:10px 14px;box-shadow:0 10px 30px rgba(0,0,0,.5);max-width:calc(100vw - 24px)}
+.faixa-versao b{color:var(--amber2)}
+
 /* App instalável */
 .login-instalar{margin-top:8px;width:100%;min-height:38px;display:flex;align-items:center;justify-content:center;gap:8px;background:transparent;border:1px dashed var(--line2);border-radius:2px;color:var(--amber2);font:inherit;font-weight:600;cursor:pointer}
 .login-instalar:hover{border-color:var(--amber);background:#1E1A10}
