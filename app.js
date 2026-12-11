@@ -1105,11 +1105,12 @@ async function lerNotebook() {
   try { const r = await api("GET", "/rest/v1/espelho?select=dados&chave=eq.servidor"); notebook = r[0]?.dados || null; }
   catch { notebook = null; }
 }
-const notebookOnline = () => !!notebook && Date.now() - Date.parse(notebook.visto_em) < 4 * 60000;
+// A ponte dá sinal a cada 30 s; 3 min sem sinal = notebook desligado, sem internet ou fora da rede.
+const notebookOnline = () => !!notebook && Date.now() - Date.parse(notebook.visto_em) < 3 * 60000;
 function seloNotebook() {
   if (!notebook) return `<span class="selo-nb off" title="A ponte do notebook ainda não enviou sinal.">● Notebook: sem sinal</span>`;
-  const min = Math.max(0, Math.round((Date.now() - Date.parse(notebook.visto_em)) / 60000));
-  return notebookOnline() ? `<span class="selo-nb on" title="Pedidos são executados em até 1 minuto.">● Notebook ligado • visto há ${min} min</span>`
+  const seg = Math.max(0, Math.round((Date.now() - Date.parse(notebook.visto_em)) / 1000));
+  return notebookOnline() ? `<span class="selo-nb on" title="Pedidos começam a ser executados em poucos segundos.">● Notebook ligado • visto há ${seg < 60 ? seg + " s" : Math.round(seg / 60) + " min"}</span>`
     : `<span class="selo-nb off" title="Pedidos ficam na fila por até 2 horas e são executados quando o notebook ligar.">● Notebook desligado • visto ${quandoLocal(notebook.visto_em)}</span>`;
 }
 async function lerEspelho(chave) {
@@ -1119,8 +1120,10 @@ async function lerEspelho(chave) {
 const reqId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const ESTADO_PEDIDO = { PENDENTE: COR.gold, EXECUTANDO: COR.blue, "CONCLUÍDO": COR.green, RECUSADO: COR.red, FALHA: COR.red, EXPIRADO: COR.muted };
 
-// Envia o pedido e acompanha até o notebook responder (ou até 3 min; depois segue em "Meus pedidos").
+// Envia o pedido e acompanha, mostrando a etapa informada pelo notebook. Consolidação pode levar
+// alguns minutos (até 15 min de acompanhamento); os demais, até 3 min. Depois segue em "Meus pedidos".
 async function pedir(tipo, dados, rotulo, aoConcluir) {
+  const limite = tipo === "consolidar" ? 15 * 60000 : 180000;
   if (!notebookOnline() && !confirm(`${rotulo}\n\nO notebook parece desligado. O pedido fica na fila por até 2 horas e só é executado quando ele ligar. Enviar mesmo assim?`)) return null;
   let p;
   try { p = (await api("POST", "/rest/v1/pedidos", { usuario: sessao.usuario, tipo, dados }, "return=representation"))[0]; }
@@ -1130,10 +1133,12 @@ async function pedir(tipo, dados, rotulo, aoConcluir) {
   $("avisos").appendChild(painel);
   const t0 = Date.now();
   let fim = null;
-  while (Date.now() - t0 < 180000) {
-    painel.innerHTML = `<b>${esc(rotulo)}</b><br>Pedido nº ${p.id}: <span style="color:${ESTADO_PEDIDO[p.estado]}">${p.estado === "PENDENTE" ? "aguardando o notebook…" : p.estado === "EXECUTANDO" ? "executando no notebook…" : p.estado}</span>`;
+  while (Date.now() - t0 < limite) {
+    const seg = Math.round((Date.now() - t0) / 1000);
+    const etapa = p.estado === "PENDENTE" ? (p.mensagem || "aguardando o notebook…") : p.estado === "EXECUTANDO" ? (p.mensagem || "executando no notebook…") : p.estado;
+    painel.innerHTML = `<b>${esc(rotulo)}</b><br>Pedido nº ${p.id}: <span style="color:${ESTADO_PEDIDO[p.estado]}">${esc(etapa)}</span><span class="mudo"> • ${seg < 60 ? seg + " s" : Math.floor(seg / 60) + " min " + (seg % 60) + " s"}</span>`;
     if (!["PENDENTE", "EXECUTANDO"].includes(p.estado)) { fim = p; break; }
-    await new Promise((r) => setTimeout(r, 4000));
+    await new Promise((r) => setTimeout(r, 3000));
     try { p = (await api("GET", `/rest/v1/pedidos?select=*&id=eq.${p.id}`))[0] || p; } catch { /* tenta de novo */ }
   }
   painel.remove();
@@ -1143,7 +1148,7 @@ async function pedir(tipo, dados, rotulo, aoConcluir) {
   return fim;
 }
 const semEspelho = (titulo, sub, oque) => `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie mudo">
-  ${oque} ainda não foi enviado pelo notebook. Isso acontece na primeira execução da ponte (tarefa "GRD Pedidos Nuvem", a cada 1 minuto com o notebook ligado).<br><br>${seloNotebook()}</div></div>`;
+  ${oque} ainda não foi enviado pelo notebook. Isso acontece assim que a ponte roda (tarefa "GRD Pedidos Nuvem", sempre de plantão com o notebook ligado).<br><br>${seloNotebook()}</div></div>`;
 
 // ---------------- Consolidação ----------------
 async function desenharConsolidacao() {
@@ -1165,7 +1170,7 @@ async function desenharConsolidacao() {
     </div>
     <div class="superficie bloco" style="min-height:0;gap:10px">
       <h3 class="sec">Consolidar agora</h3>
-      <div class="mudo">Lê as conferências que mudaram (modo incremental, igual ao botão do app) e publica a base nova na nuvem. A publicação automática já roda a cada 30 minutos em dias úteis; use este botão quando precisar antes.</div>
+      <div class="mudo">Confere se alguma conferência mudou. Se nada mudou, responde em segundos. Se mudou, consolida (modo incremental, igual ao botão do app, de 3 a 5 minutos) e publica a base nova na nuvem (cerca de 2 minutos). A publicação automática já roda a cada 30 minutos em dias úteis; use este botão quando precisar antes.</div>
       <div><button class="btn primario" id="consolidar" ${pode ? "" : "disabled"}>${ico("refresh")}Consolidar e publicar agora</button>
       ${pode ? "" : '<span class="mudo" style="margin-left:8px">Somente Supervisor ou Administrador com a área Consolidação.</span>'}</div>
     </div>
@@ -1179,7 +1184,7 @@ async function desenharConsolidacao() {
   if (b) b.onclick = async () => {
     if (!confirm("Consolidar as conferências agora e publicar a base nova na nuvem?")) return;
     b.disabled = true;
-    await pedir("consolidar", {}, "Consolidar e publicar agora", async () => { await carregar(); });
+    await pedir("consolidar", {}, "Consolidar e publicar agora", async (f) => { if (f.resultado?.publicou) await carregar(); else desenharConsolidacao(); });
     if ($("consolidar")) $("consolidar").disabled = false;
   };
 }
@@ -1564,7 +1569,7 @@ function desenharConfiguracoes() {
       corpo.innerHTML = `<div class="superficie bloco" style="min-height:0"><div class="linha"><h3 class="sec">Contas da nuvem</h3><span class="esp"></span><button class="btn primario" id="us-novo">Nova conta</button></div>
         <div class="tabela-caixa"><table><thead><tr><th>Usuário</th><th>Perfil</th><th>Áreas</th><th>Situação</th><th>Último acesso</th><th></th></tr></thead><tbody>
         ${lista.map((u, k) => `<tr><td>${esc(u.usuario)}</td><td>${esc(u.papel)}</td><td>${u.papel === "Administrador" ? "Todas" : u.areas ? esc(u.areas.join(", ") || "nenhuma") : "Padrão do perfil"}</td><td style="color:${u.ativo ? COR.green : COR.red}">${u.ativo ? "Ativa" : "Desativada"}</td><td>${quandoLocal(u.ultimo_acesso)}</td><td><button class="btn" data-us="${k}">Editar</button></td></tr>`).join("")}</tbody></table></div>
-        <div class="mudo">As permissões das ações executadas no notebook seguem a conta do servidor com o mesmo nome (como no app).</div></div><div id="us-form"></div>`;
+        <div class="mudo">As ações executadas no notebook seguem este perfil da nuvem (perfil, áreas e conta ativa). Exceção: agendar ou executar Automações exige também conta no servidor do notebook, porque é o servidor quem roda a fila.</div></div><div id="us-form"></div>`;
       const form = (u) => {
         const novo = !u;
         $("us-form").innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">${novo ? "Nova conta" : "Editar " + esc(u.usuario)}</h3>
