@@ -159,7 +159,10 @@ input[type=checkbox]{min-height:0;accent-color:var(--amber);width:16px;height:16
 .lateral nav{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
 .nav-titulo{display:flex;align-items:center;gap:8px;border:1px solid var(--line2);border-radius:3px;background:var(--btn);padding:7px 12px;font-weight:600;cursor:pointer}
 .nav-titulo svg.i{color:var(--amber)}
-.nav-secao{padding:8px 10px 2px;color:var(--muted);font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase}
+.nav-secao{display:flex;align-items:center;gap:6px;width:100%;flex:none;background:none;border:0;text-align:left;cursor:pointer;padding:8px 10px 2px;color:var(--muted);font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase}
+.nav-secao:hover{color:var(--text)}
+.nav-secao .seta{width:10px;flex:none;font-size:9px;letter-spacing:0}
+.nav-item.no-fechado{display:none}
 .nav-item{display:flex;align-items:center;gap:10px;height:34px;flex:none;background:transparent;border:0;border-left:3px solid transparent;text-align:left;padding:5px 12px 5px 9px;font-weight:500;cursor:pointer}
 .nav-item svg.i{width:20px;height:20px;color:var(--muted)}
 .nav-item:hover{background:var(--btn)}
@@ -170,7 +173,10 @@ input[type=checkbox]{min-height:0;accent-color:var(--amber);width:16px;height:16
 .nav-item.off:hover{background:none}
 .lateral-rodape{color:var(--green);font-size:11px;padding:4px 6px}
 .lateral.recolhida{width:66px}
-.lateral.recolhida .rot,.lateral.recolhida .nav-secao{display:none}
+.lateral.recolhida .rot{display:none}
+/* No modo ícones os grupos viram separadores; clicar num deles expande o menu (como no app). */
+.lateral.recolhida .nav-secao{display:block;height:9px;padding:0;margin:4px 9px 1px;border-top:1px solid var(--line2);width:auto}
+.lateral.recolhida .nav-secao .seta,.lateral.recolhida .nav-secao .rot{display:none}
 .lateral.recolhida .nav-item{justify-content:center;padding:5px 0}
 
 .conteudo{flex:1;min-width:0;overflow:auto;padding:1px}
@@ -362,6 +368,32 @@ button.evento:hover{border-color:var(--amber)}
 .guia-passos{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;line-height:1.45}
 @media (display-mode: standalone){.so-instalar{display:none!important}}
 
+/* Voltar (como o painel do app) */
+.btn.voltar{padding:6px 10px;flex:none}
+
+/* Central de consulta: ações da ocorrência selecionada */
+.acoes-registro{flex-wrap:wrap;gap:7px}
+
+/* Visualizar conferência (prévia da planilha lida no notebook) */
+.modal.conferencia{max-width:min(1180px,96vw);width:96vw;height:min(88vh,780px);gap:8px;padding:14px}
+.modal.conferencia h3.sec{display:flex;align-items:center;gap:8px;margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modal.conferencia h3.sec svg.i{color:var(--amber)}
+.cf-barra{flex-wrap:wrap;gap:6px}
+.cf-barra label.cf-aba{display:flex;align-items:center;gap:6px;color:var(--muted)}
+.cf-grade{flex:1;min-height:0}
+.cf-grade th.cf-num{position:sticky;left:0;z-index:2;background:#1F2328;color:var(--muted);text-align:right;font-weight:600;min-width:44px}
+.cf-grade thead th.cf-num{z-index:3}
+.cf-grade td{max-width:340px}
+.cf-espera{display:flex;align-items:center;justify-content:center;gap:12px;padding:40px 16px;color:var(--muted);text-align:center;white-space:normal}
+.cf-espera .giro{width:26px;height:26px;flex:none}
+.cf-espera.erro{color:var(--red)}
+
+/* Assistente: conversas guardadas (nuvem ou aparelho) */
+.conv-item{display:flex;gap:6px;align-items:stretch}
+.conv-item .evento{flex:1;min-width:0}
+.btn.conv-apagar{padding:4px 10px;color:var(--muted)}
+.btn.conv-apagar:hover{color:var(--red);border-color:#6B3434}
+
 /* Tutorial guiado */
 .tour{position:fixed;inset:0;z-index:80}
 .tour-foco{position:fixed;border:2px solid var(--amber);border-radius:6px;box-shadow:0 0 0 9999px rgba(8,9,11,.72),0 0 18px rgba(245,165,36,.45);transition:all .25s ease;pointer-events:none}
@@ -398,9 +430,11 @@ button.evento:hover{border-color:var(--amber)}
   .rot-tut{display:none}
   #btn-tutorial{padding:7px 9px}
   .tour-pular{display:none}
-  .barra-topo{flex-wrap:wrap}
-  .trilha{flex-basis:100%;order:2}
-  .acoes-topo{flex:1}
+  .barra-topo{flex-wrap:wrap;row-gap:6px}
+  /* Pesquisa numa linha; abaixo, a seta Voltar ao lado do caminho (sem gastar uma linha só para ela). */
+  .acoes-topo{flex:1 1 100%;order:1}
+  .btn.voltar{order:2;padding:3px 8px}
+  .trilha{flex:1 1 0;order:3}
   #busca-global{width:auto;flex:1;min-width:0}
   .corpo{flex-direction:column}
   .lateral{width:auto}
@@ -414,4 +448,12 @@ button.evento:hover{border-color:var(--amber)}
   .rodape{flex-direction:column}
   .tile{width:calc(50% - 4px)}
   .rosca svg{width:150px;height:150px}
+  /* Faixa de áreas no celular: todas visíveis, mesmo com grupo ou menu recolhido no computador. */
+  .lateral .nav-item.no-fechado:not(.off){display:flex}
+  .lateral.recolhida{width:auto}
+  .lateral.recolhida .nav-secao{display:none}
+  .lateral.recolhida .rot{display:inline}
+  .lateral.recolhida .nav-item{justify-content:flex-start;padding:5px 12px 5px 9px}
+  .rot-voltar{display:none}
+  .modal.conferencia{width:100%;height:92vh;padding:10px}
 }

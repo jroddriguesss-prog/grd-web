@@ -90,9 +90,19 @@ async function entrar(usuario, senha, lembrar) {
   if (lembrar) localStorage.setItem(CHAVE_USUARIO, p.usuario); else localStorage.removeItem(CHAVE_USUARIO);
 }
 
+// Ao sair, a próxima pessoa começa no Início (sem os passos de Voltar desta sessão). Sessão
+// vencida não limpa: quem entra de novo volta para a área em que estava (se ainda tiver acesso).
+function encerrarTela(limpar = true) {
+  fecharConferencia();
+  if (!limpar) return;
+  try { history.replaceState(null, ""); } catch { /* sem histórico */ }
+  atual = "Início";
+}
+
 async function sair() {
   const s = sessao;
-  sessao = null; base = null; pub = null;
+  sessao = null; base = null; pub = null; conversa = null; nuvemConversas = null;
+  encerrarTela();
   esquecerSessao();
   // Conta fora do aparelho: as notificações dela param de chegar aqui (voltam no próximo login).
   if (s) { await esquecerPushDoAparelho(s.access); try { await http("POST", "/auth/v1/logout", { corpo: {}, token: s.access }); } catch { /* sem efeito */ } }
@@ -100,7 +110,8 @@ async function sair() {
 }
 
 function sairComMotivo(msg) {
-  sessao = null; base = null;
+  sessao = null; base = null; conversa = null; nuvemConversas = null;
+  encerrarTela(false);
   esquecerSessao();
   mostrarLogin(msg);
   return new Error(msg);
@@ -177,11 +188,16 @@ function carregando(msg) {
   $("carregando-txt").textContent = msg || "";
   $("carregando").hidden = !msg;
 }
-function aviso(msg) {
+function aviso(msg, ms = 4500) {
   const d = document.createElement("div");
   d.className = "aviso"; d.textContent = msg;
   $("avisos").appendChild(d);
-  setTimeout(() => d.remove(), 4500);
+  setTimeout(() => d.remove(), ms);
+}
+// Copia para a área de transferência; se o navegador não deixar, mostra o texto para copiar à mão.
+async function copiar(texto, msg, ms) {
+  try { await navigator.clipboard.writeText(texto); aviso(msg, ms); }
+  catch { window.prompt("Copie com Ctrl+C:", texto); }
 }
 
 // Ícones desenhados como no app (qt_visual.icon), grade 24×24.
@@ -262,22 +278,90 @@ const disponivel = (n) => NA_WEB.has(n) && permitido(n) && (!emManutencao(n) || 
 const motivo = (n) => (!permitido(n) ? `${n} — sem permissão para o seu perfil`
   : emManutencao(n) ? `${n} — em manutenção${manutencao[n].motivo ? ": " + manutencao[n].motivo : ""}. Tente mais tarde.` : `${n} — indisponível`);
 
+// Menu lateral como no app: "Navegação" recolhe para só ícones e cada grupo recolhe/expande pelo
+// cabeçalho (num grupo recolhido a área aberta continua visível). Fica guardado neste aparelho.
+const CHAVE_NAV = "grd-web-nav";
+const navPref = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem(CHAVE_NAV) || "{}");
+    return { recolhida: v.recolhida === true, fechados: Array.isArray(v.fechados) ? v.fechados.filter((s) => SECOES.some(([n]) => n === s)) : [] };
+  } catch { return { recolhida: false, fechados: [] }; }
+})();
+const gravarNav = () => { try { localStorage.setItem(CHAVE_NAV, JSON.stringify(navPref)); } catch { /* sem espaço: vale só nesta sessão */ } };
+function aplicarMenu() {
+  $("lateral").classList.toggle("recolhida", navPref.recolhida);
+  $("nav-recolher").title = navPref.recolhida ? "Expandir o menu" : "Recolher o menu (só ícones)";
+  $("nav-recolher").setAttribute("aria-expanded", String(!navPref.recolhida));
+  montarNav();
+}
+function alternarMenu() { navPref.recolhida = !navPref.recolhida; gravarNav(); aplicarMenu(); }
 function montarNav() {
-  $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início">${ico("dashboard")}<span class="rot">Início</span></button>` +
-    SECOES.map(([s, nomes]) => `<div class="nav-secao">${s}</div>` + nomes.map((n) => {
-      const ok = disponivel(n), m = emManutencao(n) && permitido(n);
-      return `<button class="nav-item${ok ? "" : " off"}${m ? " manut" : ""}${atual === n ? " ativo" : ""}" data-area="${n}" title="${ok && !m ? n : m && ok ? n + " — em manutenção (você entra como Administrador)" : motivo(n)}">${ico(AREAS[n])}<span class="rot">${n}</span>${m ? '<span class="selo-manut" aria-label="em manutenção">🔧</span>' : ""}</button>`;
-    }).join("")).join("");
+  const fechados = new Set(navPref.recolhida ? [] : navPref.fechados);
+  $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início" title="Início">${ico("dashboard")}<span class="rot">Início</span></button>` +
+    SECOES.map(([s, nomes]) => {
+      const fechado = fechados.has(s), comAberta = nomes.includes(atual);
+      return `<button class="nav-secao${fechado ? " fechada" : ""}" data-secao="${esc(s)}" aria-expanded="${!fechado}" title="${esc(s)}: ${navPref.recolhida ? "expandir o menu" : "recolher ou expandir este grupo"}"><span class="seta">${fechado ? "▸" : "▾"}</span><span class="rot">${esc(s)}${fechado && comAberta ? " •" : ""}</span></button>`
+        + nomes.map((n) => {
+          const ok = disponivel(n), m = emManutencao(n) && permitido(n), oculto = fechado && n !== atual;
+          return `<button class="nav-item${ok ? "" : " off"}${m ? " manut" : ""}${atual === n ? " ativo" : ""}${oculto ? " no-fechado" : ""}" data-area="${n}" title="${ok && !m ? n : m && ok ? n + " — em manutenção (você entra como Administrador)" : motivo(n)}">${ico(AREAS[n])}<span class="rot">${n}</span>${m ? '<span class="selo-manut" aria-label="em manutenção">🔧</span>' : ""}</button>`;
+        }).join("");
+    }).join("");
   $("nav").querySelectorAll(".nav-item").forEach((b) => (b.onclick = () => irPara(b.dataset.area)));
+  $("nav").querySelectorAll(".nav-secao").forEach((b) => (b.onclick = () => {
+    if (navPref.recolhida) { alternarMenu(); return; }   // como no app: no modo ícones o cabeçalho expande o menu
+    const s = b.dataset.secao;
+    navPref.fechados = navPref.fechados.includes(s) ? navPref.fechados.filter((x) => x !== s) : [...navPref.fechados, s];
+    gravarNav(); montarNav();
+  }));
 }
 
+// Voltar, como no painel do app (botão Voltar e Alt+←). Cada área aberta vira um passo no histórico
+// do navegador: a seta do site, o voltar do navegador ou do celular e Alt+← levam à área anterior.
+function registrarPasso(area, opcoes, modo, anterior) {
+  if (modo !== "historico") {
+    const est = history.state?.grd ? history.state : null, nivel = est?.nivel ?? 0;
+    let guardar;
+    try { guardar = structuredClone(opcoes || {}); } catch { guardar = {}; }
+    try {
+      if (modo === "trocar" || !est || area === anterior) history.replaceState({ grd: 1, area, opcoes: guardar, nivel, anterior: est?.anterior ?? null }, "");
+      else history.pushState({ grd: 1, area, opcoes: guardar, nivel: nivel + 1, anterior }, "");
+    } catch { /* histórico indisponível: a navegação continua normal */ }
+  }
+  const b = $("btn-voltar");
+  if (b) {
+    const est = history.state?.grd ? history.state : null, destino = est?.nivel > 0 && est.anterior ? est.anterior : "Início";
+    b.hidden = atual === "Início";
+    b.title = `Voltar para ${destino} (Alt+←)`;
+  }
+}
+function voltar() {
+  if (history.state?.grd && history.state.nivel > 0) history.back();
+  else irPara("Início");
+}
+addEventListener("popstate", (e) => {
+  if (!sessao || $("tela-app").hidden) return;
+  const s = e.state?.grd ? e.state : null;
+  irPara(s ? s.area : "Início", s?.opcoes || {}, "historico");
+});
+
 let manutLida = 0;
-function irPara(area, opcoes = {}) {
+// modo: "novo" (clique: novo passo no histórico), "trocar" (substitui o passo atual) ou
+// "historico" (veio do Voltar/navegador: o histórico já está no lugar).
+function irPara(area, opcoes = {}, modo = "novo") {
   // Confere a manutenção de novo (no máximo a cada minuto) sem atrasar a navegação.
-  if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início"); } }); }
+  if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início", {}, "trocar"); } }); }
+  const anterior = atual;
   // "Minha conta" (senha e pedidos) é de todo usuário; a área Configurações completa é do Administrador.
-  if (area === "Minha conta") { if (disponivel("Configurações")) area = "Configurações"; else { atual = area; $("trilha").textContent = "CENTRO DE CONTROLE  /  MINHA CONTA"; montarNav(); desenharConfiguracoes(opcoes); return; } }
-  if (area !== "Início" && !disponivel(area)) { aviso(motivo(area).replace(/\.?$/, ".")); return; }
+  if (area === "Minha conta") {
+    if (disponivel("Configurações")) area = "Configurações";
+    else { atual = area; $("trilha").textContent = "CENTRO DE CONTROLE  /  MINHA CONTA"; montarNav(); desenharConfiguracoes(opcoes); registrarPasso(area, opcoes, modo, anterior); return; }
+  }
+  if (area !== "Início" && !disponivel(area)) {
+    aviso(motivo(area).replace(/\.?$/, "."));
+    // Ao voltar (ou ao reabrir) numa área que deixou de estar disponível, cai no Início.
+    if (modo !== "novo") irPara("Início", {}, "trocar");
+    return;
+  }
   atual = area;
   $("trilha").textContent = "CENTRO DE CONTROLE  /  " + area.toUpperCase();
   montarNav();
@@ -306,6 +390,7 @@ function irPara(area, opcoes = {}) {
   const mostrar = area !== "Início" && emManutencao(area) && souAdmin();
   faixa.hidden = !mostrar;
   if (mostrar) faixa.textContent = `🔧 ${area} em manutenção${manutencao[area].motivo ? ": " + manutencao[area].motivo : ""} — bloqueada para os demais usuários. Libere em Configurações › Manutenção.`;
+  registrarPasso(area, opcoes, modo, anterior);
 }
 
 // ---------------- Telas ----------------
@@ -371,15 +456,28 @@ function mostrarApp() {
   $("btn-busca").className = "btn";
   $("conta-info").textContent = `${sessao.usuario} • ${sessao.papel}`;
   $("nav-recolher").innerHTML = ico("menu") + '<span class="rot">Navegação</span>';
+  $("lateral").classList.toggle("recolhida", navPref.recolhida);
+  $("nav-recolher").title = navPref.recolhida ? "Expandir o menu" : "Recolher o menu (só ícones)";
+  if (!$("btn-voltar")) {
+    const b = document.createElement("button");
+    b.id = "btn-voltar"; b.className = "btn voltar"; b.hidden = true;
+    b.innerHTML = ico("back") + '<span class="rot-voltar">Voltar</span>';
+    b.onclick = voltar;
+    $("trilha").before(b);
+  }
   document.title = "GRD | Centro de Controle • V5.6.2 • NUVEM";
   $("btn-tutorial").innerHTML = ico("help") + '<span class="rot-tut">Tutorial</span>';
   desenharCircuito();
-  irPara(atual);
+  // Recarregar a página (F5) mantém a área aberta e os passos para voltar.
+  const passo = history.state?.grd ? history.state : null;
+  irPara(passo ? passo.area : atual, passo?.opcoes || {}, "trocar");
   iniciarAlertas();
   conferirNotificacoes();
   abrirDestinoNotif();
-  setTimeout(() => iniciarTutorial(irPara, { automatico: true }), 400);
+  setTimeout(() => iniciarTutorial(irTutorial, { automatico: true }), 400);
 }
+// O tutorial troca de área sem empilhar passos no Voltar.
+const irTutorial = (area, opcoes) => irPara(area, opcoes, "trocar");
 
 function secao(titulo, sub, acoes = "") {
   return `<div class="secao-topo"><div class="tit"><h2 class="titulo">${titulo}</h2><div class="mudo">${sub}</div></div>${acoes}</div>`;
@@ -472,6 +570,101 @@ const chaveGrd = (v) => { const s = String(v ?? "").trim(); return /^\d+$/.test(
 const baseDe = (r) => String(r.raw[6] || r.raw[0] || "").toUpperCase();
 const estadoFonte = (r) => r.raw[r.raw.length - 1];
 const rotuloDisc = (lista) => { const d = [...new Set(lista.filter(Boolean))]; return d.length === 1 ? d[0] : d.length ? "Múltiplas" : "Não identificada"; };
+
+// ---------- Mesmas regras do app (identidade.py, consulta.py, sigem_complementos.py) ----------
+// Taxonomia sem revisão + REV efetiva (identidade.split_revision): o sufixo igual à REV sai; com a
+// REV preenchida e a taxonomia terminando em outra revisão válida (_A com REV 0), vale a taxonomia.
+const SUFIXO_REV = /^(?:[0-9]{1,2}|[A-Z]{1,2})$/;
+function separarRevisao(tax, rev) {
+  tax = String(tax ?? "").trim(); rev = String(rev ?? "").trim().toUpperCase();
+  const up = tax.toUpperCase();
+  if (rev && up.endsWith("_" + rev) && up.length > rev.length + 1) return [tax.slice(0, -rev.length - 1), rev];
+  if (rev) {
+    const i = up.lastIndexOf("_"), suf = up.slice(i + 1);
+    if (i > 0 && suf !== rev && SUFIXO_REV.test(suf)) return [tax.slice(0, i), suf];
+  }
+  return [tax, rev];
+}
+const chaveRevisao = (r) => { const [b, v] = separarRevisao(r.raw[0], r.raw[1]); return [b.toUpperCase(), v]; };
+// Ordem natural dentro de cada família de revisão (0, 2, 10; A, B, AA) — consulta.revision_order.
+function ordemRevisao(rev) {
+  rev = String(rev).trim().toUpperCase();
+  if (/^[0-9]{1,20}$/.test(rev)) return ["N", Number(rev)];
+  if (/^[A-Z]{1,8}$/.test(rev)) { let n = 0; for (const ch of rev) n = n * 26 + ch.charCodeAt(0) - 64; return ["L", n]; }
+  return ["?", 0];
+}
+// "Somente última revisão" e "Último envio": calculados uma vez por base, sobre todos os registros,
+// antes dos demais filtros (consulta._compute_latest_revision_selection / _compute_latest_send_selection).
+const selecoesCache = new WeakMap();
+function selecoesDaBase(recs) {
+  let s = selecoesCache.get(recs);
+  if (s) return s;
+  const grdNum = (r) => { const g = chaveGrd(r.raw[2]); return /^[0-9]+$/.test(g) ? Number(g) : null; };
+  const grupos = new Map();
+  for (const r of recs) {
+    const [b, v] = chaveRevisao(r);
+    let g = grupos.get(b);
+    if (!g) grupos.set(b, (g = new Map()));
+    if (!g.has(v)) g.set(v, []);
+    g.get(v).push(r);
+  }
+  const ultRev = new Set(), ambiguas = new Set(), ultEnvio = new Set();
+  for (const [b, revs] of grupos) {
+    // Última revisão: maior REV de cada família; séries diferentes ou empates → maior GRD, se inequívoca.
+    const familias = new Map();
+    for (const v of revs.keys()) { const [f, n] = ordemRevisao(v); if (!familias.has(f)) familias.set(f, []); familias.get(f).push([n, v]); }
+    let cand = [];
+    for (const rs of familias.values()) { const m = Math.max(...rs.map((x) => x[0])); cand.push(...rs.filter((x) => x[0] === m).map((x) => x[1])); }
+    if (cand.length > 1) {
+      const ult = new Map(cand.map((v) => { const gs = revs.get(v).map(grdNum); return [v, gs.length && gs.every((n) => n !== null) ? Math.max(...gs) : null]; }));
+      if ([...ult.values()].every((n) => n !== null)) { const m = Math.max(...ult.values()); cand = cand.filter((v) => ult.get(v) === m); }
+      if (cand.length > 1) ambiguas.add(b);
+    }
+    for (const v of cand) for (const r of revs.get(v)) ultRev.add(r);
+    // Último envio: a GRD de maior número da taxonomia, mesmo com REV menor; todas as ocorrências dela.
+    const todos = [...revs.values()].flat(), nums = todos.filter((r) => grdNum(r) !== null);
+    if (nums.length) { const m = Math.max(...nums.map(grdNum)); for (const r of nums) if (grdNum(r) === m) ultEnvio.add(r); }
+    else for (const r of todos) ultEnvio.add(r);
+  }
+  s = { ultRev, ambiguas, ultEnvio };
+  selecoesCache.set(recs, s);
+  return s;
+}
+
+// Evidências complementares (sigem_complementos.Complement): as três colunas que o app mostra
+// depois do Status SGP. A de recusa só traz texto quando o status exibido é recusado (columns_for).
+const CAB_COMPLEMENTOS = ["Pré-alocação", "eGRDT / comprovante", "Comentário de recusa SIGEM"];
+const ROT_COMPLEMENTOS = ["Pré-alocação", "Comprovante eGRDT", "Consolidação SIGEM"];
+const SEM_FONTE = "Fonte não configurada";
+const chaveCabeca = (v) => String(v ?? "").trim().normalize("NFKD").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const RECUSAS = new Set(["RECUSADO", "RECUSADA", "REPROVADO", "REPROVADA"]);
+const recusado = (status) => RECUSAS.has(chaveCabeca(status));
+const complementos = (r, status) => [r.extra?.pre?.text ?? SEM_FONTE, r.extra?.egrdt?.text ?? SEM_FONTE, recusado(status) ? (r.extra?.refusal?.text ?? "") : ""];
+const celulasComplemento = (r, status) => complementos(r, status).map((v) => [v]);
+function detalheComplementos(r, status) {
+  const x = r.extra || {};
+  return (recusado(status) ? "" : "Histórico complementar (não é comentário de recusa atual).\n")
+    + [x.pre, x.egrdt, x.refusal].map((e, i) => `${ROT_COMPLEMENTOS[i]}: ${e?.detail ?? SEM_FONTE}`).join("\n");
+}
+
+// Arquivo de origem de cada ocorrência (a conferência no OneDrive do notebook).
+const caminhoFonte = (r) => String(r?.raw?.[8] ?? "");
+const nomeArquivo = (c) => String(c).split(/[\\/]/).pop();
+function fonteExibida(r) {
+  const c = caminhoFonte(r), raiz = String(base?.consulta?.root ?? "").replace(/[\\/]+$/, "");
+  if (!c) return "—";
+  return raiz && c.toLowerCase().startsWith(raiz.toLowerCase() + "\\") ? raiz.split(/[\\/]/).pop() + "\\" + c.slice(raiz.length + 1) : c;
+}
+// O navegador não abre pastas do computador. "Pasta original" copia o caminho trocando o usuário
+// de quem consolidou por %USERPROFILE%: no Windows (tecla Windows + R) abre a mesma pasta do OneDrive
+// em qualquer computador que sincroniza a biblioteca.
+const pastaNoComputador = (c) => String(c).replace(/[\\/][^\\/]*$/, "").replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "%USERPROFILE%");
+function abrirPastaOriginal(r) {
+  if (!sessao || sessao.papel === "Visualizador") { aviso("Abertura de pastas não está habilitada no perfil Visualizador."); return; }
+  const c = caminhoFonte(r);
+  if (!c) { aviso("Ocorrência sem arquivo de origem registrado."); return; }
+  copiar(pastaNoComputador(c), "Caminho da pasta copiado. No Windows: tecla Windows + R, cole (Ctrl+V) e Enter. Abre se a pasta do OneDrive estiver sincronizada neste computador.", 9000);
+}
 
 // Situação atual por taxonomia (operacional.current_documents): maior GRD numérica de cada taxonomia.
 let atualPorBase = null;
@@ -678,45 +871,103 @@ const botaoExportar = (nome) => `<button class="btn primario" id="exportar" data
 
 const opcoes = (lista, sel) => lista.map((v) => `<option${v === sel ? " selected" : ""}>${esc(v)}</option>`).join("");
 
-function desenharConsulta({ termo = "", status = "" } = {}) {
+// Central de consulta (qt_pages.QueryPage): mesmas colunas do app — inclusive Status SGP e as
+// evidências complementares (pré-alocação, comprovante eGRDT, comentário de recusa SIGEM) —,
+// "Somente última revisão" / "Último envio" e as ações da ocorrência selecionada.
+const DICA_ULT_REV = "Somente a última revisão de cada taxonomia. Compara a REV de cada taxonomia em toda a base antes dos demais filtros. Mantém as ocorrências da revisão escolhida; séries mistas usam a maior GRD quando inequívoca, empates permanecem visíveis.";
+const DICA_ULT_ENVIO = "Somente o último envio de cada taxonomia: vale a GRD mais recente (maior número), mesmo que a REV nela seja menor. Mantém todas as ocorrências dessa GRD.";
+const CAB_CONSULTA = ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
+const celulasConsulta = (r) => [[grdTxt(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[7]], [r.sigem ?? ""], [estadoFonte(r), 1],
+  [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)];
+function detalheRegistro(r) {
+  if (!r) return "Selecione uma ocorrência para ver comentário e origem.";
+  const x = r.raw;
+  return `${x[0]}  |  GRD ${grdTxt(x[2])}  |  REV ${x[1] ?? ""}\n`
+    + `TAG: ${r.tag || "—"}  •  Status desta GRD: ${r.per_grd || "—"}  •  Status atual: ${r.latest || "—"}  •  SIGEM: ${r.sigem || "—"}\n`
+    + `AP: ${x[3] ?? ""} | RP: ${x[4] ?? ""} | Disciplina da pasta: ${x[7] || "—"} | Disciplina da taxonomia: ${x[10] || "—"} | Validação: ${x[11] || "—"}\n`
+    + `Comentário: ${x[5] || "Sem comentário"}\n`
+    + `Fonte: ${fonteExibida(r)} (linha ${x[9] ?? "—"})\n`
+    + detalheComplementos(r, r.sigem)
+    + `\nSGP: ${r.extra?.sgp?.text ?? SEM_FONTE} • ${r.extra?.sgp?.detail ?? SEM_FONTE}`;
+}
+const PREVIA_XLSX = /\.(xlsx|xlsm)$/i;
+// Os filtros ficam guardados no passo do histórico: Voltar para a Central reabre a mesma pesquisa.
+function guardarOpcoes(area, opcoes) {
+  if (!history.state?.grd || history.state.area !== area) return;
+  try { history.replaceState({ ...history.state, opcoes }, ""); } catch { /* sem histórico */ }
+}
+function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0 } = {}) {
   const recs = base.consulta.records;
   const discs = ["Todas", ...new Set(recs.map((r) => r.raw[7]).filter(Boolean))];
   const sts = ["Todos", ...new Set(recs.map((r) => r.per_grd).filter(Boolean))];
   const atuais = ["Todos", ...new Set(recs.map((r) => r.latest).filter(Boolean))];
+  const marcado = (v) => (v ? " checked" : "");
   $("conteudo").innerHTML = `<div class="pagina" style="gap:7px">
     ${secao("Central de consulta", "Pesquisa somente leitura • base publicada")}
     <div class="superficie filtros" data-tour="filtros" style="padding:8px">
       <label style="flex:4">Pesquisar<input id="c-termo" type="search" placeholder="Taxonomia, TAG ou comentário" value="${esc(termo)}"></label>
-      <label style="flex:1">GRD exata<input id="c-grd" type="text" placeholder="ex.: 00405" style="min-width:110px"></label>
-      <label>Disciplina da pasta<select id="c-disc">${opcoes(discs)}</select></label>
+      <label style="flex:1">GRD exata<input id="c-grd" type="text" placeholder="ex.: 00405" style="min-width:110px" value="${esc(grd)}"></label>
+      <label>Disciplina da pasta<select id="c-disc">${opcoes(discs, disc)}</select></label>
       <label>Status desta GRD<select id="c-status">${opcoes(sts, status || "Todos")}</select></label>
-      <label>Status atual<select id="c-atual">${opcoes(atuais)}</select></label>
-      <label class="chk"><input id="c-conf" type="checkbox">Incluir conflitantes</label>
+      <label>Status atual<select id="c-atual">${opcoes(atuais, situacao)}</select></label>
+      <label class="chk"><input id="c-conf" type="checkbox"${marcado(conf)}>Incluir conflitantes</label>
+      <label class="chk" title="${esc(DICA_ULT_REV)}"><input id="c-ultrev" type="checkbox"${marcado(ultRev && !ultEnvio)}>Somente última revisão</label>
+      <label class="chk" title="${esc(DICA_ULT_ENVIO)}"><input id="c-ultenvio" type="checkbox"${marcado(ultEnvio)}>Último envio</label>
       <button class="btn" id="c-limpar">Limpar filtros</button>
       <button class="btn primario" id="c-ir">${ico("search")}Pesquisar</button>
     </div>
     <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botaoExportar("Consulta")}</div>
     <div class="tabela-caixa" id="caixa"></div>
-    <pre class="detalhe" id="detalhe"></pre></div>`;
+    <pre class="detalhe" id="detalhe"></pre>
+    <div class="linha acoes-registro">
+      <button class="btn" id="c-conferencia" disabled>${ico("files")}Visualizar conferência</button>
+      <button class="btn" id="c-pasta" disabled>${ico("folder")}Pasta original</button>
+      <button class="btn" id="c-copiar" disabled>Copiar taxonomia</button>
+      <button class="btn" id="c-rastro" disabled>${ico("trace")}Rastreabilidade</button>
+    </div></div>`;
+  let escolhido = null;
+  const acoes = () => {
+    const r = escolhido, c = caminhoFonte(r), st = r ? estadoFonte(r) : "";
+    const okConf = !!r && st === "OK" && PREVIA_XLSX.test(c);
+    $("c-conferencia").disabled = !okConf;
+    $("c-conferencia").title = !r ? "Selecione uma ocorrência" : okConf ? "Abre a planilha de conferência (somente leitura), lida agora no notebook"
+      : st !== "OK" ? `Fonte em situação ${st || "desconhecida"}: atualize a consolidação` : "Prévia de leitura disponível para XLSX e XLSM";
+    const visual = sessao?.papel === "Visualizador";
+    $("c-pasta").disabled = !r || !c || visual;
+    $("c-pasta").title = visual ? "Abertura de pastas não está habilitada no perfil Visualizador" : "Copia o caminho da pasta da conferência para abrir no Windows (tecla Windows + R)";
+    $("c-copiar").disabled = !r;
+    $("c-rastro").disabled = !r || !disponivel("Rastreabilidade");
+  };
   const aplicar = (pag = 0) => {
     const tm = dobrar($("c-termo").value.trim()), g = $("c-grd").value.trim().replace(/^0+/, "");
     const d = $("c-disc").value, s = $("c-status").value, a = $("c-atual").value, conf = $("c-conf").checked;
-    const lista = recs.filter((r) => (conf || !r.conflict) && (d === "Todas" || r.raw[7] === d) && (s === "Todos" || r.per_grd === s) && (a === "Todos" || r.latest === a)
+    const ur = $("c-ultrev").checked, ue = $("c-ultenvio").checked;
+    const sel = ur || ue ? selecoesDaBase(recs) : null;
+    const lista = recs.filter((r) => (!ur || sel.ultRev.has(r)) && (!ue || sel.ultEnvio.has(r))
+      && (conf || !r.conflict) && (d === "Todas" || r.raw[7] === d) && (s === "Todos" || r.per_grd === s) && (a === "Todos" || r.latest === a)
       && (!g || String(r.raw[2]).split(",").some((x) => x.trim().replace(/^0+/, "") === g))
       && (!tm || dobrar(r.raw[0]).includes(tm) || dobrar(r.tag).includes(tm) || dobrar(r.raw[5]).includes(tm) || dobrar(r.raw[2]).includes(tm)));
-    $("contagem").textContent = `${fmt(lista.length)} registro(s) no filtro • ${fmt(recs.length)} na base`;
-    tabela(["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Situação fonte", "Tipo", "Status SGP"], lista,
-      (r) => [[grdTxt(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[7]], [r.sigem ?? ""], [r.raw[r.raw.length - 1], 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.extra?.sgp?.text ?? ""]],
-      pag, aplicar,
-      (r) => ($("detalhe").textContent = r ? `${r.raw[0]} | REV ${r.raw[1]} | GRD ${grdTxt(r.raw[2])}\nTAG: ${r.tag || "—"}  •  Disciplina: ${r.raw[7] || "—"}\nStatus desta GRD: ${r.per_grd || "—"}  •  Status atual: ${r.latest || "—"}  •  SIGEM: ${r.sigem || "—"}  •  SGP: ${r.extra?.sgp?.text || "—"}\nComentário: ${r.raw[5] || "—"}` : "Selecione um registro para ver os detalhes."));
+    const extra = (ur ? " • Últimas REV" + (sel.ambiguas.size ? ` • ${fmt(sel.ambiguas.size)} taxonomia(s) com REV ambígua na base` : "") : "")
+      + (ue ? " • Último envio (GRD mais recente)" : "");
+    $("contagem").textContent = `${fmt(lista.length)} registro(s) no filtro • ${fmt(recs.length)} na base${extra}`;
+    tabela(CAB_CONSULTA, lista, celulasConsulta, pag, aplicar,
+      (r) => { escolhido = r; $("detalhe").textContent = detalheRegistro(r); acoes(); });
+    guardarOpcoes("Central de consulta", { termo: $("c-termo").value, grd: $("c-grd").value, disc: d, status: s, situacao: a, conf, ultRev: ur, ultEnvio: ue, pagina: pag });
   };
   let atraso;
   $("c-termo").addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(() => aplicar(0), 250); });
   $("c-grd").addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(() => aplicar(0), 250); });
   ["c-disc", "c-status", "c-atual", "c-conf"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
+  // Critérios alternativos, como no app: marcar um desmarca o outro.
+  $("c-ultrev").addEventListener("change", () => { if ($("c-ultrev").checked) $("c-ultenvio").checked = false; aplicar(0); });
+  $("c-ultenvio").addEventListener("change", () => { if ($("c-ultenvio").checked) $("c-ultrev").checked = false; aplicar(0); });
   $("c-ir").onclick = () => aplicar(0);
   $("c-limpar").onclick = () => desenharConsulta();
-  aplicar(0);
+  $("c-conferencia").onclick = () => escolhido && abrirConferencia(caminhoFonte(escolhido));
+  $("c-pasta").onclick = () => escolhido && abrirPastaOriginal(escolhido);
+  $("c-copiar").onclick = () => escolhido && copiar(escolhido.raw[0], "Taxonomia copiada");
+  $("c-rastro").onclick = () => escolhido && irPara("Rastreabilidade", { termo: escolhido.tag });
+  aplicar(Number(pagina) || 0);
 }
 
 const CATEGORIAS = ["Reprovação atual", "Em análise atual", "Status atual a revisar", "Divergência de disciplina", "Disciplina não identificada",
@@ -788,10 +1039,12 @@ function desenharSigem({ estado = "Todos" } = {}) {
     const lista = ds.filter((x) => (e === "Todos" || x.state === e) && (d === "Todas" || x.record.raw[7] === d)
       && (!tm || [x.record.raw[0], x.record.tag, x.record.raw[2], x.sigem_status, x.reason].some((v) => dobrar(v).includes(tm))));
     $("contagem").textContent = `${fmt(lista.length)} item(ns) no filtro • ${fmt(ds.length)} aprovados no último envio`;
-    tabela(["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM desta REV", "Critério", "Controle de envio", "Linha SIGEM", "Status SGP"], lista,
-      (x) => [[x.record.raw[0]], [x.record.raw[1]], [padGrd(x.record.raw[2])], [x.record.tag], [x.record.raw[7]], [x.state, 1], [x.sigem_status], [x.reason], [liberacao(x)], [x.evidence_line ?? ""], [x.record.extra?.sgp?.text ?? ""]],
+    // Mesmas colunas do app (operacional.DELIVERY_HEAD); recusa só quando o SIGEM recusou esta REV.
+    const stRecusa = (x) => (recusado(x.record.sigem) ? x.sigem_status : "");
+    tabela(["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM desta REV", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], lista,
+      (x) => [[x.record.raw[0]], [x.record.raw[1]], [padGrd(x.record.raw[2])], [x.record.tag], [x.record.raw[7]], [x.state, 1], [x.sigem_status], [x.reason], [fonteExibida(x.record)], [liberacao(x)], [x.evidence_line ?? ""], [x.record.extra?.sgp?.text ?? ""], ...celulasComplemento(x.record, stRecusa(x))],
       pag, aplicar,
-      (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."));
+      (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}  •  SGP: ${x.record.extra?.sgp?.text || "—"}\nArquivo original: ${fonteExibida(x.record)}\n${detalheComplementos(x.record, stRecusa(x))}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."));
   };
   ["s-estado", "s-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   comAtraso($("s-termo"), () => aplicar(0));
@@ -839,10 +1092,11 @@ function desenharRastreabilidade({ termo = "" } = {}) {
     const rs = [...porTag.get(k)].sort((a, b) => (Number(chaveGrd(a.raw[2])) || 0) - (Number(chaveGrd(b.raw[2])) || 0));
     $("r-titulo").innerHTML = `<b style="color:var(--amber2)">${esc(k)}</b> • linha do tempo por GRD`;
     $("contagem").textContent = `${fmt(rs.length)} ocorrência(s)`;
-    tabela(["GRD", "Taxonomia completa", "REV", "Disciplina", "Status da GRD", "Status atual", "Status SIGEM", "Fonte", "Tipo", "Comentário"], rs,
-      (r) => [[padGrd(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.raw[7]], [r.per_grd, 1], [r.latest, 1], [r.sigem ?? ""], [estadoFonte(r), 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.raw[5]]],
+    // Linha do tempo com as evidências complementares, como em qt_rastreabilidade.
+    tabela(["GRD", "Taxonomia completa", "REV", "Disciplina", "Status da GRD", "Status atual", "Status SIGEM", "Fonte", "Tipo", "Comentário", "Status SGP", ...CAB_COMPLEMENTOS], rs,
+      (r) => [[padGrd(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.raw[7]], [r.per_grd, 1], [r.latest, 1], [r.sigem ?? ""], [estadoFonte(r), 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.raw[5]], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)],
       pag, (p) => linhaTempo(k, p),
-      (r) => ($("detalhe").textContent = r ? `GRD ${padGrd(r.raw[2])} | ${r.raw[0]} | REV ${r.raw[1]}\nStatus: ${r.per_grd || "—"}  •  Atual: ${r.latest || "—"}  •  SIGEM: ${r.sigem || "—"}  •  SGP: ${r.extra?.sgp?.text || "—"}\nComentário: ${r.raw[5] || "—"}` : "Selecione uma ocorrência."));
+      (r) => ($("detalhe").textContent = detalheRegistro(r)));
   };
   comAtraso($("r-termo"), () => lista(0));
   $("r-disc").addEventListener("change", () => lista(0));
@@ -1071,13 +1325,14 @@ function desenharExportacoes() {
   const recs = base.consulta.records;
   const itens = [
     ["Central de consulta", "Consulta completa", "Todos os registros da base publicada, com as colunas da Central de consulta.", "Consulta_completa", () => exportarCSV("Consulta_completa",
-      ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Situação fonte", "Tipo", "Status SGP", "Comentário"], recs,
-      (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", r.raw[5]])],
+      ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
+      (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]])],
     ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarCSV("Pendencias",
       ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], base.pending, (p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail])],
     ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarCSV("Envio_SIGEM",
-      ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Critério", "Controle de envio"], base.deliveries || [],
-      (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, d.reason, liberacao(d)])],
+      ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], base.deliveries || [],
+      (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
+        d.record.extra?.sgp?.text ?? "", ...complementos(d.record, recusado(d.record.sigem) ? d.sigem_status : "")])],
     ["Emissões", "Numerações de GRD", "Controle de emissões: números utilizados, lacunas e livres.", "Emissoes", async () => {
       const m = await baixarSecao("emissoes"); if (!m) return aviso("Emissões indisponíveis para o seu perfil.");
       exportarCSV("Emissoes", ["GRD", "Situação", "Disciplina", "Origem", "Data emissão", "Registrada em", "Referência"], m.entries || [], (x) => [padGrd(x.number), x.state, x.discipline, x.origin, x.emission_date ?? "", quando(x.observed_at), x.reference ?? ""]);
@@ -1123,6 +1378,11 @@ async function lerEspelho(chave) {
 }
 const reqId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const ESTADO_PEDIDO = { PENDENTE: COR.gold, EXECUTANDO: COR.blue, "CONCLUÍDO": COR.green, RECUSADO: COR.red, FALHA: COR.red, EXPIRADO: COR.muted };
+const NOME_PEDIDO = { consolidar: "Consolidação", backup_criar: "Backup", backup_verificar: "Verificação de backup",
+  plan_salvar: "Atividade do planejamento", plan_comentar: "Comentário no planejamento", plan_lido: "Avisos do planejamento",
+  auto_plano: "Agendamento de automação", auto_executar: "Execução de automação", auto_cancelar: "Cancelamento de automação",
+  auto_email: "Envio por e-mail", auto_teste: "E-mail de teste", conferencia: "Visualizar conferência" };
+const nomePedido = (t) => NOME_PEDIDO[t] || t;
 
 // Envia o pedido e acompanha, mostrando a etapa informada pelo notebook. Consolidação pode levar
 // alguns minutos (até 15 min de acompanhamento); os demais, até 3 min. Depois segue em "Meus pedidos".
@@ -1150,6 +1410,83 @@ async function pedir(tipo, dados, rotulo, aoConcluir) {
   aviso(`${fim.estado === "CONCLUÍDO" ? "✓" : "✗"} ${fim.mensagem || fim.estado}`);
   if (fim.estado === "CONCLUÍDO" && aoConcluir) await aoConcluir(fim);
   return fim;
+}
+
+// ---------------- Visualizar conferência (qt_consulta_real.ConferenceDialog) ----------------
+// O navegador não alcança as planilhas: o site pede ao notebook (pedido "conferencia"), que lê o
+// arquivo em modo somente leitura com a mesma função do servidor e devolve 80 linhas × 24 colunas.
+const CONF_LINHAS = 80, CONF_COLUNAS = 24;
+const letraColuna = (n) => { let s = ""; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
+async function pedirConferencia(dados) {
+  let p;
+  try { p = (await api("POST", "/rest/v1/pedidos", { usuario: sessao.usuario, tipo: "conferencia", dados }, "return=representation"))[0]; }
+  catch (e) {
+    if ([400, 401, 403].includes(e.status)) throw new Error("A nuvem recusou o pedido. Se for a primeira vez, a visualização de conferência ainda não foi ativada no banco (atualização fase 6, feita pelo administrador). Senão: conta sem a Central de consulta, área em manutenção ou 10 pedidos aguardando.");
+    throw new Error("Não foi possível pedir a conferência: " + (e.detalhe || e.message));
+  }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 90000) {
+    await new Promise((r) => setTimeout(r, 1200));
+    try { p = (await api("GET", `/rest/v1/pedidos?select=id,estado,mensagem,resultado&id=eq.${p.id}`))[0] || p; } catch { /* tenta de novo */ }
+    if (p.estado === "CONCLUÍDO" && p.resultado) return p.resultado;
+    if (["RECUSADO", "FALHA", "EXPIRADO"].includes(p.estado)) throw new Error(p.mensagem || "Pedido " + p.estado.toLowerCase() + ".");
+  }
+  throw new Error("O notebook não respondeu a tempo (pode estar ocupado consolidando). Tente de novo em instantes.");
+}
+let conferenciaVez = 0;   // descarta respostas de uma janela já fechada
+function fecharConferencia() { conferenciaVez++; document.getElementById("dlg-conferencia")?.remove(); }
+async function abrirConferencia(caminho) {
+  if (!caminho) return;
+  await lerNotebook();   // o sinal lido na entrada pode ter mais de 3 minutos
+  if (!notebookOnline()) { aviso("O notebook está sem sinal. A conferência é lida direto na planilha, no notebook: tente quando ele estiver ligado.", 7000); return; }
+  fecharConferencia();
+  const vez = conferenciaVez;
+  const d = document.createElement("div");
+  d.id = "dlg-conferencia"; d.className = "modal-fundo";
+  d.innerHTML = `<div class="modal conferencia" role="dialog" aria-modal="true" aria-labelledby="cf-tit">
+    <div class="linha"><h3 class="sec" id="cf-tit" title="${esc(caminho)}">${ico("files")} ${esc(nomeArquivo(caminho))}</h3><span class="esp"></span><button class="btn" id="cf-fechar">Fechar</button></div>
+    <div class="mudo">Prévia de valores registrados no Excel, lida agora no notebook. Fórmulas não são recalculadas; imagens, formatação e macros não são executadas. Nenhum arquivo original é alterado.</div>
+    <div class="linha cf-barra"><label class="cf-aba">Aba<select id="cf-aba" disabled></select></label><span class="esp"></span>
+      <button class="btn" id="cf-lin-ant" disabled>Linhas anteriores</button><button class="btn" id="cf-lin-prox" disabled>Próximas linhas</button>
+      <button class="btn" id="cf-col-ant" disabled>Colunas anteriores</button><button class="btn" id="cf-col-prox" disabled>Próximas colunas</button></div>
+    <div class="mudo" id="cf-pos"></div>
+    <div class="tabela-caixa cf-grade" id="cf-grade"></div></div>`;
+  document.body.appendChild(d);
+  d.onclick = (e) => { if (e.target === d) fecharConferencia(); };
+  $("cf-fechar").onclick = fecharConferencia;
+  let pagina = null;
+  const controles = ["cf-aba", "cf-lin-ant", "cf-lin-prox", "cf-col-ant", "cf-col-prox"];
+  const desenhar = (r) => {
+    pagina = r;
+    const vals = Array.isArray(r.values) ? r.values : [], ncol = Math.max(0, ...vals.map((l) => l.length));
+    $("cf-aba").innerHTML = opcoes(r.sheets || [], r.sheet);
+    $("cf-pos").textContent = `Aba ${r.sheet} • Linhas ${r.row}–${r.row + vals.length - 1} de ${r.nrows} • Colunas ${r.col}–${r.col + ncol - 1} de ${r.ncols}`
+      + (r.cortado ? " • textos longos cortados em 200 caracteres" : "");
+    $("cf-grade").innerHTML = `<table><thead><tr><th class="cf-num"></th>${Array.from({ length: ncol }, (_, j) => `<th>${letraColuna(r.col + j)}</th>`).join("")}</tr></thead>
+      <tbody>${vals.map((l, i) => `<tr><th class="cf-num">${r.row + i}</th>${Array.from({ length: ncol }, (_, j) => `<td title="${esc(l[j] ?? "")}">${esc(l[j] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    $("cf-aba").disabled = (r.sheets || []).length < 2;
+    $("cf-lin-ant").disabled = r.row <= 1; $("cf-lin-prox").disabled = r.row + CONF_LINHAS > r.nrows;
+    $("cf-col-ant").disabled = r.col <= 1; $("cf-col-prox").disabled = r.col + CONF_COLUNAS > r.ncols;
+  };
+  const buscar = async (sheet, row, col) => {
+    controles.forEach((id) => ($(id).disabled = true));
+    $("cf-pos").textContent = "Pedindo a página ao notebook… (alguns segundos)";
+    if (!pagina) $("cf-grade").innerHTML = '<div class="cf-espera"><div class="giro"></div><span>O notebook está abrindo a planilha em modo somente leitura…</span></div>';
+    try {
+      const r = await pedirConferencia({ path: caminho, sheet, row, col });
+      if (vez === conferenciaVez) desenhar(r);
+    } catch (e) {
+      if (vez !== conferenciaVez) return;
+      if (pagina) { desenhar(pagina); aviso(e.message, 8000); }
+      else { $("cf-pos").textContent = ""; $("cf-grade").innerHTML = `<div class="cf-espera erro">${esc(e.message)}</div>`; }
+    }
+  };
+  $("cf-aba").onchange = () => buscar($("cf-aba").value, 1, 1);
+  $("cf-lin-ant").onclick = () => pagina && buscar(pagina.sheet, Math.max(1, pagina.row - CONF_LINHAS), pagina.col);
+  $("cf-lin-prox").onclick = () => pagina && buscar(pagina.sheet, pagina.row + CONF_LINHAS, pagina.col);
+  $("cf-col-ant").onclick = () => pagina && buscar(pagina.sheet, pagina.row, Math.max(1, pagina.col - CONF_COLUNAS));
+  $("cf-col-prox").onclick = () => pagina && buscar(pagina.sheet, pagina.row, pagina.col + CONF_COLUNAS);
+  buscar("", 1, 1);
 }
 // ---------------- Alertas (somente Administrador) ----------------
 // O notebook envia o que ele detecta (publicação, rede das planilhas, automações, pedidos com falha);
@@ -1512,13 +1849,100 @@ async function desenharPlanejamento({ abrir } = {}) {
 }
 
 // ---------------- Assistente Inteligente (motor no navegador, igual ao do app) ----------------
+// Conversas na nuvem (as mesmas no celular e no computador), com cópia neste aparelho para abrir sem
+// internet. Como no app, guarda perguntas e resumos, nunca as linhas de documentos: a tabela de uma
+// pergunta antiga é recalculada com a base publicada quando alguém clica em "Ver tabela".
+const CONV_MAX = 30, TURNOS_MAX = 40;
 const CHAVE_CONVERSAS = () => "grd-web-assistente:" + sessao.usuario;
+const CHAVE_CONV_PEND = () => "grd-web-assistente-pendentes:" + sessao.usuario;
+const CHAVE_CONV_MIGR = () => "grd-web-assistente-nuvem:" + sessao.usuario;
+const idConversa = (id) => typeof id === "string" && /^[0-9a-f]{32}$/.test(id);
 let conversa = null;
-function conversas() { try { return JSON.parse(localStorage.getItem(CHAVE_CONVERSAS()) || "[]"); } catch { return []; } }
-function guardarConversa(c) {
-  const lista = conversas().filter((x) => x.id !== c.id);
-  lista.unshift({ ...c, updated: Date.now() });
-  localStorage.setItem(CHAVE_CONVERSAS(), JSON.stringify(lista.slice(0, 30)));
+let nuvemConversas = null;   // true = nuvem ok • false = sem conexão agora • "sem-tabela" = SQL da fase 6 não rodado • null = não consultada
+const lerLocal = (k, padrao) => { try { return JSON.parse(localStorage.getItem(k) || "null") ?? padrao; } catch { return padrao; } };
+function conversas() { const l = lerLocal(CHAVE_CONVERSAS(), []); return Array.isArray(l) ? l.filter((c) => c && idConversa(c.id) && Array.isArray(c.turns)) : []; }
+function gravarLocais(lista) {
+  try { localStorage.setItem(CHAVE_CONVERSAS(), JSON.stringify(lista.slice(0, CONV_MAX))); } catch { /* aparelho sem espaço: a nuvem continua valendo */ }
+}
+const pendentes = () => new Set(lerLocal(CHAVE_CONV_PEND(), []));
+function marcarPendente(id, sim) {
+  const p = pendentes();
+  if (sim) p.add(id); else p.delete(id);
+  localStorage.setItem(CHAVE_CONV_PEND(), JSON.stringify([...p]));
+}
+const falhaNuvemConv = (e) => (nuvemConversas = e && e.status === 404 ? "sem-tabela" : false);
+const semLinhas = (a) => { if (!a) return a; const { rows, recalculada, ...resto } = a; return { ...resto, count: Array.isArray(rows) ? rows.length : a.count || 0 }; };
+const resumoConversa = (c) => ({ id: c.id, title: String(c.title || "Nova conversa").slice(0, 120) || "Nova conversa",
+  turns: c.turns.slice(-TURNOS_MAX).map((t) => ({ ...t, answer: semLinhas(t.answer) })) });
+const enviarConversa = (r) => api("POST", "/rest/v1/assistente_conversas?on_conflict=usuario_id,id",
+  { id: r.id, titulo: r.title, perguntas: r.turns.length, dados: r.turns }, "resolution=merge-duplicates,return=minimal");
+async function guardarConversa(c) {
+  const r = resumoConversa(c);
+  gravarLocais([{ ...r, updated: Date.now() }, ...conversas().filter((x) => x.id !== r.id)]);
+  try { await enviarConversa(r); marcarPendente(r.id, false); nuvemConversas = true; }
+  catch (e) { marcarPendente(r.id, true); falhaNuvemConv(e); }
+}
+const listarNuvemConv = () => api("GET", `/rest/v1/assistente_conversas?select=id,titulo,perguntas,atualizado_em&order=atualizado_em.desc&limit=${CONV_MAX + 20}`);
+// Sobe o que ficou só neste aparelho (sem internet na hora, ou conversas de antes da nuvem), tira daqui
+// as que foram apagadas em outro aparelho e mantém 30 na nuvem. Devolve a lista da nuvem, ou null.
+async function sincronizarConversas() {
+  let nuvem;
+  try { nuvem = await listarNuvemConv(); } catch (e) { falhaNuvemConv(e); return null; }
+  nuvemConversas = true;
+  const naNuvem = new Set(nuvem.map((x) => x.id)), primeira = !localStorage.getItem(CHAVE_CONV_MIGR()), pend = pendentes();
+  const locais = conversas();
+  const subir = locais.filter((c) => pend.has(c.id) || (primeira && !naNuvem.has(c.id)));
+  for (const c of [...subir].reverse()) {   // mais antigas primeiro: a ordem fica a mesma na nuvem
+    try { await enviarConversa(resumoConversa(c)); marcarPendente(c.id, false); } catch (e) { falhaNuvemConv(e); return nuvem; }
+  }
+  localStorage.setItem(CHAVE_CONV_MIGR(), "1");
+  if (subir.length) { try { nuvem = await listarNuvemConv(); } catch (e) { falhaNuvemConv(e); return null; } }
+  const sobra = nuvem.slice(CONV_MAX).map((x) => x.id).filter(idConversa);
+  if (sobra.length) { try { await api("DELETE", `/rest/v1/assistente_conversas?id=in.(${sobra.join(",")})`); nuvem = nuvem.slice(0, CONV_MAX); } catch { /* fica para a próxima */ } }
+  const ids = new Set(nuvem.map((x) => x.id)), pend2 = pendentes();
+  gravarLocais(locais.filter((c) => ids.has(c.id) || pend2.has(c.id)).map((c) => ({ ...resumoConversa(c), updated: c.updated })));
+  return nuvem;
+}
+async function abrirConversa(id) {
+  if (!idConversa(id)) return null;
+  const local = conversas().find((c) => c.id === id) || null;
+  if (local && pendentes().has(id)) return local;   // a versão deste aparelho ainda não subiu: é a mais nova
+  if (nuvemConversas !== "sem-tabela") {
+    try {
+      const l = await api("GET", `/rest/v1/assistente_conversas?select=id,titulo,dados,atualizado_em&id=eq.${id}`);
+      if (l.length) {
+        const c = { id: l[0].id, title: l[0].titulo, turns: Array.isArray(l[0].dados) ? l[0].dados : [] };
+        gravarLocais([{ ...c, updated: Date.parse(l[0].atualizado_em) || Date.now() }, ...conversas().filter((x) => x.id !== id)]);
+        return c;
+      }
+    } catch (e) { falhaNuvemConv(e); }
+  }
+  return local;
+}
+// Apaga uma conversa (ou todas). Com a nuvem ligada, só apaga daqui depois de apagar lá:
+// senão ela voltaria na próxima sincronização.
+async function apagarConversas(id = null) {
+  if (id && !idConversa(id)) return;
+  if (nuvemConversas !== "sem-tabela") {
+    try { await api("DELETE", `/rest/v1/assistente_conversas?${id ? "id=eq." + id : "id=not.is.null"}`); }
+    catch (e) { if (e.status !== 404) throw new Error("Sem conexão com a nuvem; nada foi apagado. Tente de novo."); nuvemConversas = "sem-tabela"; }
+  }
+  gravarLocais(id ? conversas().filter((c) => c.id !== id) : []);
+  if (id) marcarPendente(id, false); else localStorage.removeItem(CHAVE_CONV_PEND());
+  if (!id || conversa?.id === id) conversa = { id: reqId(), title: "Nova conversa", turns: [] };
+}
+// Linhas de uma resposta guardada sem elas: refaz a mesma pergunta, no mesmo contexto, com a base atual.
+async function linhasDoTurno(k) {
+  const t = conversa.turns[k], a = t.answer;
+  if (Array.isArray(a.rows)) return a;
+  const ant = k > 0 ? conversa.turns[k - 1].answer : null;
+  const prev = ant && ant.request && !ant.unavailable ? ant.request : null;
+  carregando("Recalculando a tabela com a base publicada…");
+  try {
+    const novo = Assist.responder(await modeloAssistente(t.question, prev), t.question, prev);
+    Object.assign(a, { rows: novo.rows, headers: novo.headers, recalculada: true });
+  } finally { carregando(""); }
+  return a;
 }
 async function modeloAssistente(pergunta, anterior) {
   let alvo = null;
@@ -1544,20 +1968,26 @@ function desenharAssistente() {
     const maxB = Math.max(1, ...(a.bars || []).map((b) => (b.length === 3 ? b[2] : b[1]) || 0));
     const bars = (a.bars || []).length ? `<div class="barras-as">${a.bars.slice(0, 12).map((b) => { const v = b[1] || 0, tot = b.length === 3 ? b[2] : maxB; return `<div class="ba"><span>${esc(b[0])}</span><div class="trilho"><div style="width:${100 * v / Math.max(1, tot)}%;background:${COR.amber}"></div></div><b>${fmt(v)}${b.length === 3 ? " • " + pct(v, tot) : ""}</b></div>`; }).join("")}</div>` : "";
     const acts = (a.actions || []).map(([l, p]) => `<button class="chip-ex" data-p="${esc(p)}">${esc(l)}</button>`).join("");
+    const nLinhas = Array.isArray(a.rows) ? a.rows.length : Number(a.count) || 0;
     return `<div class="turno"><div class="pergunta">${esc(t.question)}<span class="mudo"> • ${esc(t.time)}</span></div>
       <div class="resposta${a.unavailable ? " indisp" : ""}"><div class="r-texto">${esc(a.text)}</div>${ins}${met}${bars}
-      ${a.rows.length ? `<div class="linha"><span class="mudo">${fmt(a.rows.length)} linha(s)</span><span class="esp"></span><button class="btn" data-ver="${idx}">Ver tabela</button>${podeExportar() ? `<button class="btn" data-exp-as="${idx}">${ico("export")}Exportar</button>` : ""}</div>` : ""}
+      ${nLinhas ? `<div class="linha"><span class="mudo">${fmt(nLinhas)} linha(s)</span><span class="esp"></span><button class="btn" data-ver="${idx}">Ver tabela</button>${podeExportar() ? `<button class="btn" data-exp-as="${idx}">${ico("export")}Exportar</button>` : ""}</div>` : ""}
       ${a.advice ? `<div class="mudo">${esc(a.advice)}</div>` : ""}${acts ? `<div class="linha" style="flex-wrap:wrap;gap:6px">${acts}</div>` : ""}
       <div class="mudo pequeno">Fonte: ${esc(a.source)}</div><div id="as-tab-${idx}"></div></div></div>`;
   };
   const render = () => {
     chat.innerHTML = conversa.turns.length ? conversa.turns.map(renderTurno).join("") : `<div class="superficie mudo">Olá, ${esc(sessao.usuario)}! Escolha uma análise acima ou pergunte do seu jeito. As respostas usam a base publicada em ${quandoLocal(pub.criada_em)}.</div>`;
-    chat.querySelectorAll("[data-ver]").forEach((b) => (b.onclick = () => {
+    chat.querySelectorAll("[data-ver]").forEach((b) => (b.onclick = async () => {
       const k = Number(b.dataset.ver), a = conversa.turns[k].answer, alvo = $("as-tab-" + k);
       if (alvo.innerHTML) { alvo.innerHTML = ""; return; }
-      alvo.innerHTML = `<div class="tabela-caixa" style="max-height:360px"><table><thead><tr>${a.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${a.rows.slice(0, 500).map((r) => `<tr>${r.map((v) => `<td>${esc(v ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${a.rows.length > 500 ? '<div class="mudo">Mostrando 500 linhas; exporte para ver todas.</div>' : ""}`;
+      try { await linhasDoTurno(k); } catch (e) { aviso("Não foi possível montar a tabela: " + e.message); return; }
+      alvo.innerHTML = `${a.recalculada ? `<div class="mudo">Tabela recalculada com a base publicada em ${quandoLocal(pub.criada_em)} (a conversa guarda só o resumo da resposta).</div>` : ""}<div class="tabela-caixa" style="max-height:360px"><table><thead><tr>${a.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${a.rows.slice(0, 500).map((r) => `<tr>${r.map((v) => `<td>${esc(v ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${a.rows.length > 500 ? '<div class="mudo">Mostrando 500 linhas; exporte para ver todas.</div>' : ""}`;
     }));
-    chat.querySelectorAll("[data-exp-as]").forEach((b) => (b.onclick = () => { const a = conversa.turns[Number(b.dataset.expAs)].answer; exportarCSV("Assistente", a.headers, a.rows, (r) => r.map((v) => v ?? "")); }));
+    chat.querySelectorAll("[data-exp-as]").forEach((b) => (b.onclick = async () => {
+      let a;
+      try { a = await linhasDoTurno(Number(b.dataset.expAs)); } catch (e) { aviso("Não foi possível montar a tabela: " + e.message); return; }
+      exportarCSV("Assistente", a.headers, a.rows, (r) => r.map((v) => v ?? ""));
+    }));
     chat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
     chat.scrollTop = chat.scrollHeight;
   };
@@ -1573,9 +2003,9 @@ function desenharAssistente() {
       const md = await modeloAssistente(texto, prev);
       const a = Assist.responder(md, texto, prev);
       conversa.turns.push({ question: texto, time: new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }), answer: a });
-      conversa.turns = conversa.turns.slice(-20);
+      conversa.turns = conversa.turns.slice(-TURNOS_MAX);
       if (conversa.title === "Nova conversa") conversa.title = texto.slice(0, 70);
-      guardarConversa({ ...conversa, turns: conversa.turns.map((t) => ({ ...t, answer: { ...t.answer, rows: t.answer.rows.slice(0, 300) } })) });
+      guardarConversa(conversa);   // aparelho na hora; nuvem em seguida (sem internet, sobe depois)
     } catch (e) { aviso("Falha ao consultar: " + e.message); }
     finally { carregando(""); }
     $("as-q").value = "";
@@ -1584,15 +2014,37 @@ function desenharAssistente() {
   $("as-form").onsubmit = (e) => { e.preventDefault(); perguntar($("as-q").value); };
   $("conteudo").querySelectorAll(".catalogo [data-p], .chip-ex[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
   $("as-nova").onclick = () => { conversa = { id: reqId(), title: "Nova conversa", turns: [] }; render(); };
-  $("as-hist").onclick = () => {
-    const lista = conversas();
-    chat.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:6px"><div class="linha"><h3 class="sec">Conversas salvas neste aparelho</h3><span class="esp"></span>${lista.length ? '<button class="btn" id="as-limpar">Apagar todas</button>' : ""}</div>
-      ${lista.map((c, k) => `<button class="evento" data-c="${k}"><b>${esc(c.title)}</b><span class="mudo"> • ${c.turns.length} pergunta(s) • ${new Date(c.updated).toLocaleString("pt-BR")}</span></button>`).join("") || '<div class="mudo">Nenhuma conversa salva.</div>'}</div>`;
-    chat.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => { conversa = lista[Number(b.dataset.c)]; render(); }));
-    if ($("as-limpar")) $("as-limpar").onclick = () => { if (confirm("Apagar todas as conversas salvas neste aparelho?")) { localStorage.removeItem(CHAVE_CONVERSAS()); conversa = { id: reqId(), title: "Nova conversa", turns: [] }; render(); } };
+  const historico = async () => {
+    chat.innerHTML = `<div class="superficie mudo">Carregando conversas…</div>`;
+    const nuvem = await sincronizarConversas();
+    if (!chat.isConnected) return;
+    const lista = (nuvem ? nuvem.map((x) => ({ id: x.id, title: x.titulo, n: x.perguntas, quando: quandoLocal(x.atualizado_em) }))
+      : conversas().map((c) => ({ id: c.id, title: c.title, n: c.turns.length, quando: c.updated ? new Date(c.updated).toLocaleString("pt-BR") : "" }))).filter((c) => idConversa(c.id));
+    const onde = nuvem ? "Suas conversas (as mesmas no celular e no computador)"
+      : nuvemConversas === "sem-tabela" ? "Conversas salvas neste aparelho" : "Conversas salvas neste aparelho (nuvem indisponível agora)";
+    chat.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:6px"><div class="linha"><h3 class="sec">${onde}</h3><span class="esp"></span>${lista.length ? '<button class="btn" id="as-limpar">Apagar todas</button>' : ""}</div>
+      ${lista.map((c) => `<div class="conv-item"><button class="evento" data-c="${c.id}"><b>${esc(c.title)}</b><span class="mudo"> • ${fmt(c.n)} pergunta(s)${c.quando ? " • " + esc(c.quando) : ""}</span></button><button class="btn conv-apagar" data-apagar="${c.id}" title="Apagar esta conversa">✕</button></div>`).join("") || '<div class="mudo">Nenhuma conversa salva.</div>'}</div>`;
+    chat.querySelectorAll("[data-c]").forEach((b) => (b.onclick = async () => {
+      carregando("Abrindo a conversa…");
+      let c = null;
+      try { c = await abrirConversa(b.dataset.c); } finally { carregando(""); }
+      if (!c) { aviso("Conversa não encontrada (pode ter sido apagada em outro aparelho)."); historico(); return; }
+      conversa = c; render();
+    }));
+    chat.querySelectorAll("[data-apagar]").forEach((b) => (b.onclick = async () => {
+      if (!confirm("Apagar esta conversa?")) return;
+      try { await apagarConversas(b.dataset.apagar); aviso("Conversa apagada."); } catch (e) { aviso(e.message); }
+      historico();
+    }));
+    if ($("as-limpar")) $("as-limpar").onclick = async () => {
+      if (!confirm(nuvem ? "Apagar TODAS as suas conversas do Assistente (no celular e no computador)?" : "Apagar todas as conversas salvas neste aparelho?")) return;
+      try { await apagarConversas(); aviso("Conversas apagadas."); render(); } catch (e) { aviso(e.message); }
+    };
   };
+  $("as-hist").onclick = historico;
   render();
   $("as-q").focus();
+  sincronizarConversas();   // sobe o que ficou só neste aparelho, sem esperar
 }
 
 // ---------------- Automações (fila e agendamentos do servidor) ----------------
@@ -1842,15 +2294,16 @@ function desenharConfiguracoes(opcoes = {}) {
         corpo.innerHTML = `<div class="grade-3" style="grid-template-columns:1fr 1fr"><div class="superficie bloco" style="min-height:0"><h3 class="sec">Administração de usuários</h3><div class="tabela-caixa" style="max-height:480px"><table><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th></tr></thead><tbody>
           ${reg.map((r) => `<tr><td>${quandoLocal(r.em)}</td><td>${esc(r.ator)}</td><td>${esc(r.acao)}</td></tr>`).join("") || '<tr><td colspan="3" class="mudo">Sem registros.</td></tr>'}</tbody></table></div></div>
           <div class="superficie bloco" style="min-height:0"><h3 class="sec">Pedidos de todos os usuários</h3><div class="tabela-caixa" style="max-height:480px"><table><thead><tr><th>Nº</th><th>Quando</th><th>Quem</th><th>Pedido</th><th>Situação</th></tr></thead><tbody>
-          ${peds.map((p) => `<tr title="${esc(p.mensagem)}"><td>${p.id}</td><td>${quandoLocal(p.criado_em)}</td><td>${esc(p.usuario)}</td><td>${esc(p.tipo)}</td><td style="color:${ESTADO_PEDIDO[p.estado]}">${esc(p.estado)}</td></tr>`).join("") || '<tr><td colspan="5" class="mudo">Sem pedidos.</td></tr>'}</tbody></table></div></div></div>`;
+          ${peds.map((p) => `<tr title="${esc(p.mensagem)}"><td>${p.id}</td><td>${quandoLocal(p.criado_em)}</td><td>${esc(p.usuario)}</td><td>${esc(nomePedido(p.tipo))}</td><td style="color:${ESTADO_PEDIDO[p.estado]}">${esc(p.estado)}</td></tr>`).join("") || '<tr><td colspan="5" class="mudo">Sem pedidos.</td></tr>'}</tbody></table></div></div></div>`;
       } catch (e) { corpo.innerHTML = `<div class="superficie">${esc(e.detalhe || e.message)}</div>`; }
     },
     "Meus pedidos": async () => {
       corpo.innerHTML = `<div class="superficie mudo">Carregando…</div>`;
       try {
-        const peds = await api("GET", `/rest/v1/pedidos?select=*&usuario=eq.${encodeURIComponent(sessao.usuario)}&order=id.desc&limit=100`);
+        // Sem a coluna resultado: as visualizações de conferência trazem a página inteira da planilha.
+        const peds = await api("GET", `/rest/v1/pedidos?select=id,criado_em,tipo,estado,mensagem,concluido_em&usuario=eq.${encodeURIComponent(sessao.usuario)}&order=id.desc&limit=100`);
         corpo.innerHTML = `<div class="superficie bloco" style="min-height:0"><div class="linha"><h3 class="sec">Meus pedidos ao notebook</h3><span class="esp"></span>${seloNotebook()}</div><div class="tabela-caixa"><table><thead><tr><th>Nº</th><th>Enviado</th><th>Pedido</th><th>Situação</th><th>Resultado</th><th>Concluído</th></tr></thead><tbody>
-          ${peds.map((p) => `<tr><td>${p.id}</td><td>${quandoLocal(p.criado_em)}</td><td>${esc(p.tipo)}</td><td style="color:${ESTADO_PEDIDO[p.estado]}">${esc(p.estado)}</td><td>${esc(p.mensagem)}</td><td>${quandoLocal(p.concluido_em)}</td></tr>`).join("") || '<tr><td colspan="6" class="mudo">Nenhum pedido.</td></tr>'}</tbody></table></div></div>`;
+          ${peds.map((p) => `<tr><td>${p.id}</td><td>${quandoLocal(p.criado_em)}</td><td>${esc(nomePedido(p.tipo))}</td><td style="color:${ESTADO_PEDIDO[p.estado]}">${esc(p.estado)}</td><td>${esc(p.mensagem)}</td><td>${quandoLocal(p.concluido_em)}</td></tr>`).join("") || '<tr><td colspan="6" class="mudo">Nenhum pedido.</td></tr>'}</tbody></table></div></div>`;
       } catch (e) { corpo.innerHTML = `<div class="superficie">${esc(e.detalhe || e.message)}</div>`; }
     },
   };
@@ -1920,8 +2373,8 @@ $("form-login").addEventListener("submit", async (ev) => {
 });
 $("sair").onclick = () => { $("menu-conta").hidden = true; sair(); };
 $("recarregar").onclick = () => { $("menu-conta").hidden = true; carregar(); };
-$("btn-tutorial").onclick = () => iniciarTutorial(irPara);
-$("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; iniciarTutorial(irPara); };
+$("btn-tutorial").onclick = () => iniciarTutorial(irTutorial);
+$("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; iniciarTutorial(irTutorial); };
 $("menu-minha-conta").onclick = () => { $("menu-conta").hidden = true; irPara("Minha conta"); };
 
 // =====================================================================================
@@ -1968,7 +2421,7 @@ async function instalarApp() {
 }
 $("instalar-login").onclick = instalarApp;
 $("menu-instalar").onclick = instalarApp;
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharGuia(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { fecharGuia(); fecharConferencia(); } });
 atualizarInstalar();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => { /* sem app instalável: o site funciona igual */ });
 
@@ -2011,7 +2464,7 @@ setInterval(verificarVersao, 5 * 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) verificarVersao(); });
 $("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; };
 document.addEventListener("click", (e) => { if (!$("menu-conta").contains(e.target)) $("menu-conta").hidden = true; });
-$("nav-recolher").onclick = () => $("lateral").classList.toggle("recolhida");
+$("nav-recolher").onclick = alternarMenu;
 const buscaGlobal = () => {
   const t = $("busca-global").value.trim();
   if (t && disponivel("Central de consulta")) irPara("Central de consulta", { termo: t });
