@@ -265,6 +265,12 @@ td.c-EM,td.c-REVISAR{color:var(--orange);font-weight:600}
 .avisos{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;z-index:60}
 .aviso{background:var(--btn);border:1px solid #5A4A2C;border-left:4px solid var(--amber);padding:10px 14px;border-radius:4px;max-width:360px;box-shadow:0 8px 24px #0008}
 
+/* Abas (QTabBar do app) */
+.abas{display:flex;gap:3px;border-bottom:1px solid var(--line)}
+.aba-btn{background:var(--panel);border:0;border-bottom:2px solid transparent;border-radius:3px 3px 0 0;padding:9px 16px;color:var(--muted);cursor:pointer}
+.aba-btn:hover{background:#2A2F37}
+.aba-btn.on{background:#241D10;color:var(--amber2);border-bottom-color:var(--amber)}
+
 /* Tutorial guiado */
 .tour{position:fixed;inset:0;z-index:80}
 .tour-foco{position:fixed;border:2px solid var(--amber);border-radius:6px;box-shadow:0 0 0 9999px rgba(8,9,11,.72),0 0 18px rgba(245,165,36,.45);transition:all .25s ease;pointer-events:none}

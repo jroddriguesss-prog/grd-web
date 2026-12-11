@@ -134,6 +134,25 @@ async function baixarBase() {
   base = tupla[0];
   atualPorBase = null;
   execucoes = Array.isArray(tupla[1]) ? tupla[1] : [];
+  extras = { erroEmissoes: tupla[5] || "", erroAuditoria: tupla[7] || "", indicadores: tupla[10] || null, erroIndicadores: tupla[11] || "" };
+  secoes = {};
+}
+
+// Seções restritas (emissões, auditoria): baixadas só quando a área abre; a nuvem só
+// entrega a quem tem a área no perfil (regras do bucket).
+let extras = {}, secoes = {};
+async function baixarSecao(nome) {
+  if (nome in secoes) return secoes[nome];
+  const token = await tokenValido();
+  try {
+    const r = await http("GET", `/storage/v1/object/authenticated/publicacoes/${pub.pasta}/${nome}.json.gz`, { token, bruto: true });
+    const texto = await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text();
+    secoes[nome] = decodificar(JSON.parse(texto));
+  } catch (e) {
+    if (![400, 403, 404].includes(e.status)) throw e;
+    secoes[nome] = null;
+  }
+  return secoes[nome];
 }
 
 // ---------------- Utilidades ----------------
@@ -202,7 +221,10 @@ const GRUPOS_INICIO = [
   ["01  •  OPERAÇÃO DIÁRIA", ["Consolidação", "Central de consulta", "Pendências", "Envio SIGEM", "Emissões", "Rastreabilidade"]],
   ["02  •  GESTÃO E ACOMPANHAMENTO", ["Visão geral", "Auditoria", "Automações", "Indicadores", "Assistente Inteligente", "Planejamento", "Histórico", "Exportações", "Backups", "Configurações"]],
 ];
-const NA_WEB = new Set(["Visão geral", "Central de consulta", "Pendências"]);
+// Áreas com dados na publicação. Consolidação, Planejamento, Automações, Assistente,
+// Backups e Configurações dependem do servidor e continuam só no app instalado.
+const NA_WEB = new Set(["Visão geral", "Central de consulta", "Pendências", "Envio SIGEM", "Emissões", "Rastreabilidade",
+  "Histórico", "Exportações", "Indicadores", "Auditoria"]);
 // Mesmas regras do app (acesso.py) e da nuvem (pode_area): áreas marcadas no usuário valem
 // sobre as do perfil; Configurações e Backups só para o Administrador.
 const COMUM = ["Visão geral", "Central de consulta", "Rastreabilidade", "Pendências", "Envio SIGEM", "Indicadores", "Histórico", "Planejamento"];
@@ -243,6 +265,13 @@ function irPara(area, opcoes = {}) {
   else if (area === "Visão geral") desenharVisao();
   else if (area === "Central de consulta") desenharConsulta(opcoes);
   else if (area === "Pendências") desenharPendencias(opcoes);
+  else if (area === "Envio SIGEM") desenharSigem(opcoes);
+  else if (area === "Rastreabilidade") desenharRastreabilidade(opcoes);
+  else if (area === "Histórico") desenharHistorico();
+  else if (area === "Emissões") desenharEmissoes();
+  else if (area === "Auditoria") desenharAuditoria(opcoes);
+  else if (area === "Indicadores") desenharIndicadores();
+  else if (area === "Exportações") desenharExportacoes();
 }
 
 // ---------------- Telas ----------------
@@ -584,8 +613,31 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar) {
   }));
   $("paginas").innerHTML = total > 1 ? `<button class="btn" ${p === 0 ? "disabled" : ""} data-p="${p - 1}">Anterior</button><span class="mudo">Página ${p + 1} de ${total}</span><button class="btn" ${p >= total - 1 ? "disabled" : ""} data-p="${p + 1}">Próxima</button>` : "";
   $("paginas").querySelectorAll("button").forEach((b) => (b.onclick = () => aoMudar(Number(b.dataset.p))));
+  const exp = $("exportar");
+  if (exp) {
+    exp.hidden = !podeExportar();
+    exp.disabled = !linhas.length;
+    exp.onclick = () => exportarCSV(exp.dataset.nome || "GRD", cab, linhas, (x) => celulas(x).map((c) => c[0]));
+  }
   aoSelecionar(null);
 }
+
+// Exportação: arquivo CSV que o Excel abre direto (UTF-8 com BOM, separador ";").
+// Como no app, o perfil Visualizador não exporta.
+const podeExportar = () => !!sessao && sessao.papel !== "Visualizador";
+function exportarCSV(nome, cab, linhas, valores) {
+  const cel = (v) => { const s = String(v ?? ""); return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const texto = "﻿" + [cab, ...linhas.map(valores)].map((l) => l.map(cel).join(";")).join("\r\n");
+  const agora = new Date(), d = (n) => String(n).padStart(2, "0");
+  const arquivo = `${nome}_${agora.getFullYear()}${d(agora.getMonth() + 1)}${d(agora.getDate())}_${d(agora.getHours())}${d(agora.getMinutes())}.csv`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([texto], { type: "text/csv;charset=utf-8" }));
+  a.download = arquivo;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  aviso(`Exportado: ${arquivo} • ${fmt(linhas.length)} linha(s)`);
+}
+const botaoExportar = (nome) => `<button class="btn primario" id="exportar" data-nome="${nome}" hidden>${ico("export")}Exportar filtro</button>`;
 
 const opcoes = (lista, sel) => lista.map((v) => `<option${v === sel ? " selected" : ""}>${esc(v)}</option>`).join("");
 
@@ -606,7 +658,7 @@ function desenharConsulta({ termo = "", status = "" } = {}) {
       <button class="btn" id="c-limpar">Limpar filtros</button>
       <button class="btn primario" id="c-ir">${ico("search")}Pesquisar</button>
     </div>
-    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div></div>
+    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botaoExportar("Consulta")}</div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre></div>`;
   const aplicar = (pag = 0) => {
@@ -643,7 +695,7 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
       <button class="btn primario" id="p-ir">${ico("search")}Filtrar</button>
       <button class="btn" id="p-limpar">Limpar filtros</button>
     </div>
-    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div></div>
+    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botaoExportar("Pendencias")}</div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre></div>`;
   const aplicar = (pag = 0) => {
@@ -663,6 +715,353 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
   $("p-ir").onclick = () => aplicar(0);
   $("p-limpar").onclick = () => desenharPendencias();
   aplicar(0);
+}
+
+// ---------------- Demais áreas (somente leitura, com os dados publicados) ----------------
+const discOpcoes = ["Todas", "ELÉTRICA", "INSTRUMENTAÇÃO"];
+const contagemLinha = (nomeExp) => `<div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${nomeExp ? botaoExportar(nomeExp) : ""}</div>`;
+const corpoTabela = `<div class="tabela-caixa" id="caixa"></div><pre class="detalhe" id="detalhe"></pre>`;
+const abas = (lista, atualAba) => `<div class="abas">${lista.map((a) => `<button class="aba-btn${a === atualAba ? " on" : ""}" data-aba="${esc(a)}">${esc(a)}</button>`).join("")}</div>`;
+function comAtraso(el, fn) { let t; el.addEventListener("input", () => { clearTimeout(t); t = setTimeout(fn, 250); }); }
+const padGrd = (n) => (n === null || n === undefined || n === "" ? "" : /^\d+$/.test(String(n)) ? String(n).padStart(5, "0") : String(n));
+
+// Envio SIGEM (qt_operacional.DeliveryPage)
+const ESTADOS_SIGEM = [["Postados", "POSTADO", COR.green], ["Aguardando envio", "AGUARDANDO ENVIO", COR.gold], ["Recusados", "RECUSADO SIGEM", COR.red], ["Verificar", "VERIFICAR SIGEM", COR.muted]];
+const liberacao = (d) => (d.send_allowed ? "CANDIDATO • CONFERIR" : ["AGUARDANDO ENVIO", "VERIFICAR SIGEM"].includes(d.state) ? "BLOQUEADO" : "NÃO APLICÁVEL");
+function desenharSigem({ estado = "Todos" } = {}) {
+  const ds = base.deliveries || [], cont = {};
+  ds.forEach((d) => (cont[d.state] = (cont[d.state] || 0) + 1));
+  const candidatos = ds.filter((d) => d.send_allowed).length;
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Controle de envio ao SIGEM", "Somente aprovados no último envio de GRD • comparação por documento + REV", recarregarBtn)}
+    <div class="mudo">${esc(base.delivery_note || "")}</div>
+    <div class="grade-3">
+      <div class="superficie">${rosca(ESTADOS_SIGEM.map(([n, k, c]) => [n, cont[k] || 0, c, k]), "delivery", "sigem")}</div>
+      <div class="superficie filtros" data-tour="filtros" style="align-content:flex-start">
+        <label>Classificação<select id="s-estado" style="min-width:200px">${opcoes(["Todos", ...ESTADOS_SIGEM.map((e) => e[1])], estado)}</select></label>
+        <label>Disciplina<select id="s-disc">${opcoes(discOpcoes)}</select></label>
+        <label style="flex:1;min-width:220px">Pesquisa<input id="s-termo" type="search" placeholder="Pesquisar taxonomia, TAG ou GRD"></label>
+        <button class="btn" id="s-limpar">Limpar filtros</button>
+      </div>
+    </div>
+    <div class="linha" style="color:${candidatos ? COR.green : COR.gold};font-weight:600">● ${candidatos ? `FILA DE CANDIDATOS — ${fmt(candidatos)} item(ns) para conferir na Consulta Geral e no SIGEM antes de enviar.` : "FILA BLOQUEADA — os estados do SIGEM são consultivos."}</div>
+    ${contagemLinha("Envio_SIGEM")}${corpoTabela}</div>`;
+  const aplicar = (pag = 0) => {
+    const e = $("s-estado").value, d = $("s-disc").value, tm = dobrar($("s-termo").value.trim());
+    const lista = ds.filter((x) => (e === "Todos" || x.state === e) && (d === "Todas" || x.record.raw[7] === d)
+      && (!tm || [x.record.raw[0], x.record.tag, x.record.raw[2], x.sigem_status, x.reason].some((v) => dobrar(v).includes(tm))));
+    $("contagem").textContent = `${fmt(lista.length)} item(ns) no filtro • ${fmt(ds.length)} aprovados no último envio`;
+    tabela(["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM desta REV", "Critério", "Controle de envio", "Linha SIGEM", "Status SGP"], lista,
+      (x) => [[x.record.raw[0]], [x.record.raw[1]], [padGrd(x.record.raw[2])], [x.record.tag], [x.record.raw[7]], [x.state, 1], [x.sigem_status], [x.reason], [liberacao(x)], [x.evidence_line ?? ""], [x.record.extra?.sgp?.text ?? ""]],
+      pag, aplicar,
+      (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."));
+  };
+  ["s-estado", "s-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
+  comAtraso($("s-termo"), () => aplicar(0));
+  $("s-limpar").onclick = () => desenharSigem();
+  $("conteudo").querySelectorAll("[data-filtro]").forEach((el) => (el.onclick = () => {
+    const v = el.dataset.filtro.split("|")[1];
+    $("s-estado").value = $("s-estado").value === v ? "Todos" : v; aplicar(0);
+  }));
+  aplicar(0);
+}
+
+// Rastreabilidade: tudo o que a base conhece de uma TAG, em ordem de GRD.
+function desenharRastreabilidade({ termo = "" } = {}) {
+  const porTag = new Map();
+  for (const r of base.consulta.records) {
+    const k = String(r.tag || "").trim().toUpperCase();
+    if (!k) continue;
+    if (!porTag.has(k)) porTag.set(k, []);
+    porTag.get(k).push(r);
+  }
+  let escolhida = null;
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Rastreabilidade", "Linha do tempo por TAG / documento • todas as GRDs da base publicada")}
+    <div class="superficie filtros" data-tour="filtros" style="padding:8px">
+      <label style="flex:1">TAG / documento<input id="r-termo" type="search" placeholder="Digite a TAG (ex.: MCE-19-0002)" value="${esc(termo)}"></label>
+      <label>Disciplina<select id="r-disc">${opcoes(discOpcoes)}</select></label>
+      <button class="btn" id="r-voltar" hidden>${ico("back")}Voltar à lista</button>
+    </div>
+    <div class="mudo" id="r-titulo"></div>
+    ${contagemLinha("Rastreabilidade")}${corpoTabela}</div>`;
+  const lista = (pag = 0) => {
+    escolhida = null; $("r-voltar").hidden = true; $("r-titulo").textContent = "Clique numa TAG para ver a linha do tempo completa.";
+    const tm = dobrar($("r-termo").value.trim()), d = $("r-disc").value;
+    const tags = [...porTag.entries()].filter(([k, rs]) => (!tm || dobrar(k).includes(tm)) && (d === "Todas" || rs.some((r) => r.raw[7] === d)));
+    $("contagem").textContent = `${fmt(tags.length)} TAG(s) no filtro • ${fmt(porTag.size)} na base`;
+    tabela(["TAG / documento", "Disciplina", "Taxonomias", "GRDs", "Ocorrências", "Maior GRD conhecida", "Situação atual"], tags,
+      ([k, rs]) => {
+        const grds = [...new Set(rs.map((r) => chaveGrd(r.raw[2])))].filter((g) => /^\d+$/.test(g)).map(Number);
+        const sit = situacaoAtual().get(baseDe(rs[0]))?.balde || "";
+        return [[k], [rotuloDisc(rs.map((r) => r.raw[7]))], [new Set(rs.map(baseDe)).size], [new Set(rs.map((r) => chaveGrd(r.raw[2]))).size], [rs.length], [grds.length ? padGrd(Math.max(...grds)) : "—"], [sit, 1]];
+      }, pag, lista, (x) => { if (x) linhaTempo(x[0]); });
+  };
+  const linhaTempo = (k, pag = 0) => {
+    escolhida = k; $("r-voltar").hidden = false;
+    const rs = [...porTag.get(k)].sort((a, b) => (Number(chaveGrd(a.raw[2])) || 0) - (Number(chaveGrd(b.raw[2])) || 0));
+    $("r-titulo").innerHTML = `<b style="color:var(--amber2)">${esc(k)}</b> • linha do tempo por GRD`;
+    $("contagem").textContent = `${fmt(rs.length)} ocorrência(s)`;
+    tabela(["GRD", "Taxonomia completa", "REV", "Disciplina", "Status da GRD", "Status atual", "Status SIGEM", "Fonte", "Tipo", "Comentário"], rs,
+      (r) => [[padGrd(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.raw[7]], [r.per_grd, 1], [r.latest, 1], [r.sigem ?? ""], [estadoFonte(r), 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.raw[5]]],
+      pag, (p) => linhaTempo(k, p),
+      (r) => ($("detalhe").textContent = r ? `GRD ${padGrd(r.raw[2])} | ${r.raw[0]} | REV ${r.raw[1]}\nStatus: ${r.per_grd || "—"}  •  Atual: ${r.latest || "—"}  •  SIGEM: ${r.sigem || "—"}  •  SGP: ${r.extra?.sgp?.text || "—"}\nComentário: ${r.raw[5] || "—"}` : "Selecione uma ocorrência."));
+  };
+  comAtraso($("r-termo"), () => lista(0));
+  $("r-disc").addEventListener("change", () => lista(0));
+  $("r-voltar").onclick = () => lista(0);
+  const exato = String(termo).trim().toUpperCase();
+  if (exato && porTag.has(exato)) linhaTempo(exato); else lista(0);
+}
+
+// Histórico de execuções da consolidação.
+function desenharHistorico() {
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Histórico de alterações", "Execuções da consolidação • base publicada", recarregarBtn)}
+    <div class="superficie filtros" data-tour="filtros" style="padding:8px">
+      <label style="flex:1">Pesquisar<input id="h-termo" type="search" placeholder="Pesquisar execução, data ou modo"></label>
+    </div>
+    ${contagemLinha("Historico")}${corpoTabela}
+    <div class="mudo">O detalhe de cada alteração (taxonomia + REV + GRD) continua no app instalado.</div></div>`;
+  const aplicar = (pag = 0) => {
+    const tm = dobrar($("h-termo").value.trim());
+    const lista = execucoes.filter((r) => !tm || dobrar(JSON.stringify(r)).includes(tm));
+    $("contagem").textContent = `${fmt(lista.length)} execução(ões)`;
+    tabela(["Início", "Modo", "Lidos", "Sem alteração", "Erros", "Alterações", "Relatório"], lista,
+      (r) => [[quando(r[1])], [r[3]?.["Modo"] ?? ""], [r[3]?.["Arquivos lidos"] ?? "—"], [r[3]?.["Arquivos sem alteração"] ?? "—"], [r[3]?.["Arquivos com erro"] ?? "—"], [r[6] ?? "Não capturadas"], [r[5] ? "Falha" : r[4] ? "Disponível" : "Sem publicação"]],
+      pag, aplicar,
+      (r) => ($("detalhe").textContent = r ? `Execução de ${quando(r[1])}\n` + Object.entries(r[3] || {}).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("\n") : "Selecione uma execução para ver o resumo completo."));
+  };
+  comAtraso($("h-termo"), () => aplicar(0));
+  aplicar(0);
+}
+
+async function comSecao(area, nome, titulo, sub, desenhar) {
+  carregando("Carregando " + titulo.toLowerCase() + "…");
+  let dados;
+  try { dados = await baixarSecao(nome); } catch (e) { aviso(e.message); dados = null; } finally { carregando(""); }
+  if (atual !== area) return;  // o usuário já foi para outra área
+  if (!dados) {
+    $("conteudo").innerHTML = `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie mudo">Dados indisponíveis nesta publicação ou sem permissão para o seu perfil.</div></div>`;
+    ligarConteudo(); return;
+  }
+  desenhar(dados);
+}
+
+// Emissões (qt_operacional.EmissionsPage), consulta.
+function desenharEmissoes() {
+  comSecao("Emissões", "emissoes", "Controle de emissões", "Numeração única • Elétrica e Instrumentação • sequência contínua, sem reinício anual", (m) => {
+    const n = (v) => (Array.isArray(v) ? v.length : v);
+    let aba = "Numerações";
+    $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+      ${secao("Controle de emissões", "Numeração única • Elétrica e Instrumentação • sequência contínua, sem reinício anual", recarregarBtn)}
+      <div class="mudo">${esc(m.note || "")}</div>
+      <div class="grade-cartoes">
+        ${cartao("Utilizadas", "files", COR.green, fmt(n(m.used)))}
+        ${cartao("Lacunas até a maior GRD", "files", COR.gold, fmt(n(m.gaps)))}
+        ${cartao("Primeira livre na base consultada", "files", COR.amber, m.next_number ? padGrd(m.next_number) : "—")}
+      </div>
+      ${abas(["Numerações", "Histórico de emissões"], aba)}
+      <div class="superficie filtros" data-tour="filtros" style="padding:8px">
+        <label id="e-sit-rot">Situação<select id="e-sit">${opcoes(["Todas", ...new Set((m.entries || []).map((x) => x.state))])}</select></label>
+        <label style="flex:1">Pesquisar<input id="e-termo" type="search" placeholder="Pesquisar GRD, disciplina ou origem"></label>
+      </div>
+      ${contagemLinha("Emissoes")}${corpoTabela}</div>`;
+    const aplicar = (pag = 0) => {
+      const tm = dobrar($("e-termo").value.trim());
+      $("e-sit-rot").hidden = aba !== "Numerações";
+      if (aba === "Numerações") {
+        const s = $("e-sit").value;
+        const lista = (m.entries || []).filter((x) => (s === "Todas" || x.state === s) && (!tm || dobrar([padGrd(x.number), x.state, x.discipline, x.origin, x.emission_date, x.reference].join(" ")).includes(tm)));
+        $("contagem").textContent = `${fmt(lista.length)} números | Maior numeração utilizada: ${padGrd(m.max_used)}`;
+        tabela(["GRD", "Situação", "Disciplina", "Origem", "Data emissão", "Registrada em", "Referência"], lista,
+          (x) => [[padGrd(x.number)], [x.state, 1], [x.discipline], [x.origin], [x.emission_date ?? ""], [quando(x.observed_at)], [x.reference ?? ""]],
+          pag, aplicar, (x) => ($("detalhe").textContent = x ? `GRD ${padGrd(x.number)} | ${x.state} | ${x.discipline || "—"}\nOrigem: ${x.origin || "—"}  •  Emissão: ${x.emission_date || "—"}\nReferência: ${x.reference || "—"}` : "Selecione um número."));
+      } else {
+        const lista = (m.history || []).filter((r) => !tm || dobrar([padGrd(r[0]), ...r.slice(1)].join(" ")).includes(tm));
+        $("contagem").textContent = `${fmt(lista.length)} evento(s) de emissão`;
+        tabela(["GRD", "Evento", "Disciplina", "Registrada em", "Data emissão", "Referência"], lista,
+          (r) => [[padGrd(r[0])], [r[1]], [r[2]], [quando(r[3])], [r[4] ?? ""], [r[5] ?? ""]],
+          pag, aplicar, (r) => ($("detalhe").textContent = r ? `GRD ${padGrd(r[0])} | ${r[1]}\n${r[5] || ""}` : "Selecione um evento."));
+      }
+    };
+    $("conteudo").querySelectorAll(".aba-btn").forEach((b) => (b.onclick = () => {
+      aba = b.dataset.aba; $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); aplicar(0);
+    }));
+    $("e-sit").addEventListener("change", () => aplicar(0));
+    comAtraso($("e-termo"), () => aplicar(0));
+    ligarConteudo();
+    aplicar(0);
+  });
+}
+
+// Auditoria automática (qt_auditoria), consulta.
+const SEVERIDADES = [["CRÍTICA", COR.red, "alert"], ["ALTA", COR.gold, "alert"], ["ATENÇÃO", COR.amber, "search"], ["INFORMATIVA", COR.muted, "history"]];
+function desenharAuditoria({ severidade = "Todas" } = {}) {
+  comSecao("Auditoria", "auditoria", "Auditoria automática", "Controle preventivo • achados técnicos, revisões, numerações e SIGEM", (a) => {
+    const fs = a.findings || [], cont = {};
+    fs.forEach((f) => (cont[f.severity] = (cont[f.severity] || 0) + 1));
+    let aba = "Achados";
+    const nota = String(a.coverage || "").split("Sem acesso ao SIGEM ao vivo;")[0] + (a.coverage ? "SIGEM importado, não consulta ao vivo." : "") + (a.warning ? " | " + a.warning : "");
+    $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+      ${secao("Auditoria automática", "Controle preventivo • achados técnicos, revisões, numerações e SIGEM", recarregarBtn)}
+      <div class="mudo">${esc(nota)}</div>
+      <div class="grade-cartoes">${SEVERIDADES.map(([s, c, i]) => `<div data-sev="${s}" style="display:contents">${cartao(s.charAt(0) + s.slice(1).toLowerCase(), i, c, fmt(cont[s] || 0), "", "")}</div>`).join("")}</div>
+      ${abas(["Achados", "Histórico de auditoria"], aba)}
+      <div class="superficie filtros" data-tour="filtros" style="padding:8px" id="a-filtros">
+        <label>Criticidade<select id="a-sev">${opcoes(["Todas", ...SEVERIDADES.map((x) => x[0])], severidade)}</select></label>
+        <label>Categoria<select id="a-cat" style="max-width:260px">${opcoes(["Todas", ...new Set(fs.map((f) => f.category))])}</select></label>
+        <label>Disciplina<select id="a-disc">${opcoes(["Todas", ...new Set(fs.map((f) => f.discipline).filter(Boolean))])}</select></label>
+        <label style="flex:1">Pesquisa<input id="a-termo" type="search" placeholder="Pesquisar GRD, taxonomia, TAG ou evidência"></label>
+        <button class="btn" id="a-limpar">Limpar filtros</button>
+      </div>
+      ${contagemLinha("Auditoria")}${corpoTabela}</div>`;
+    const aplicar = (pag = 0) => {
+      $("a-filtros").hidden = aba !== "Achados";
+      if (aba === "Achados") {
+        const s = $("a-sev").value, c = $("a-cat").value, d = $("a-disc").value, tm = dobrar($("a-termo").value.trim());
+        const lista = fs.filter((f) => (s === "Todas" || f.severity === s) && (c === "Todas" || f.category === c) && (d === "Todas" || f.discipline === d)
+          && (!tm || [f.grd, f.tax, f.tag, f.detail, f.category].some((v) => dobrar(v).includes(tm))));
+        $("contagem").textContent = `${fmt(lista.length)} achado(s) no filtro • ${fmt(fs.length)} no total`;
+        tabela(["Criticidade", "Categoria", "Disciplina", "GRD", "Taxonomia / TAG", "REV", "Evidência"], lista,
+          (f) => [[f.severity, 1], [f.category], [f.discipline], [f.grd], [f.tax || f.tag], [f.rev ?? ""], [f.detail]],
+          pag, aplicar, (f) => ($("detalhe").textContent = f ? `${f.severity} • ${f.category}\n${f.tax || f.tag || "—"} | GRD ${f.grd || "—"} | REV ${f.rev || "—"}\n${f.detail}\nAção: ${f.action || "—"}\nLinha: ${f.line || "—"}` : "Selecione um achado para consultar as evidências e a ação recomendada."));
+      } else {
+        const lista = a.history || [];
+        $("contagem").textContent = `${fmt(lista.length)} estado(s) de auditoria registrados`;
+        tabela(["Auditoria em", "Base confirmada", "Críticas", "Altas", "Atenção", "Informativas", "Cobertura"], lista,
+          (h) => h.map((v) => [v]), pag, aplicar, (h) => ($("detalhe").textContent = h ? h.join("\n") : "Resumo de cada estado auditado."));
+      }
+    };
+    $("conteudo").querySelectorAll(".aba-btn").forEach((b) => (b.onclick = () => {
+      aba = b.dataset.aba; $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); aplicar(0);
+    }));
+    $("conteudo").querySelectorAll("[data-sev] .cartao").forEach((c) => {
+      c.classList.add("clic");
+      c.onclick = () => { $("a-sev").value = c.parentElement.dataset.sev; aba = "Achados"; $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x.dataset.aba === aba)); aplicar(0); };
+    });
+    ["a-sev", "a-cat", "a-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
+    comAtraso($("a-termo"), () => aplicar(0));
+    $("a-limpar").onclick = () => { ["a-sev", "a-cat", "a-disc"].forEach((id) => ($(id).value = "Todas")); $("a-termo").value = ""; aplicar(0); };
+    ligarConteudo();
+    aplicar(0);
+  });
+}
+
+// Indicadores históricos (qt_indicadores), consulta.
+const ESCOPOS = ["Geral", "ELÉTRICA", "INSTRUMENTAÇÃO", "Outras / múltiplas"];
+const PERIODOS = [["Últimos 7 dias", 7], ["Últimos 30 dias", 30], ["Últimos 90 dias", 90], ["Todo o histórico", 0]];
+const IND_STATUS = [["approved", "Aprovadas", COR.green], ["denied", "Reprovadas", COR.red], ["analysis", "Em análise", COR.gold], ["review", "Revisar", COR.muted]];
+const IND_SIGEM = [["sent", "Postadas", COR.green], ["wait", "Aguardando envio", COR.gold], ["refused", "Recusadas", COR.red], ["verify", "Verificar", COR.muted]];
+function graficoDatas(series) {
+  const dias = [...new Set(series.flatMap(([, , pts]) => pts.map((p) => p[0])))].sort();
+  const vals = series.flatMap(([, , pts]) => pts.map((p) => p[1])).filter((v) => v !== null && v !== undefined);
+  if (!dias.length || !vals.length) return `<div class="mudo" style="text-align:center;padding:50px 0">Sem observações no período</div>`;
+  const W = 600, H = 190, l = 44, r = W - 12, t = 10, b = H - 26;
+  const lo = 0, hi = Math.max(1, ...vals);
+  const x = (d) => (dias.length === 1 ? (l + r) / 2 : l + (r - l) * dias.indexOf(d) / (dias.length - 1));
+  const y = (v) => b - (v - lo) / (hi - lo) * (b - t);
+  let s = [0, .5, 1].map((f) => { const v = Math.round(lo + (hi - lo) * f); return `<line x1="${l}" x2="${r}" y1="${y(v)}" y2="${y(v)}" stroke="#2C3139" stroke-dasharray="4 4"/><text x="${l - 6}" y="${y(v) + 4}" fill="#A3ABB6" font-size="10" text-anchor="end">${fmt(v)}</text>`; }).join("");
+  for (const [nome, cor, pts] of series) {
+    let seg = [];
+    const flush = () => { if (seg.length > 1) s += `<polyline points="${seg.join(" ")}" fill="none" stroke="${cor}" stroke-width="2"/>`; seg = []; };
+    for (const [d, v] of pts) { if (v === null || v === undefined) { flush(); continue; } seg.push(`${x(d).toFixed(1)},${y(v).toFixed(1)}`); s += `<circle cx="${x(d)}" cy="${y(v)}" r="3" fill="${cor}"><title>${nome} • ${d}: ${fmt(v)}</title></circle>`; }
+    flush();
+  }
+  s += `<text x="${l}" y="${H - 8}" fill="#A3ABB6" font-size="10">${dias[0]}</text><text x="${r}" y="${H - 8}" fill="#A3ABB6" font-size="10" text-anchor="end">${dias[dias.length - 1]}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${s}</svg><div class="leg2">${series.map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("")}</div>`;
+}
+function desenharIndicadores() {
+  const h = extras.indicadores;
+  if (!h) {
+    $("conteudo").innerHTML = `<div class="pagina">${secao("Indicadores históricos e previsões", "Avanço documental • pendências • SIGEM", recarregarBtn)}<div class="superficie mudo">${esc(extras.erroIndicadores || "Indicadores indisponíveis nesta publicação.")}</div></div>`;
+    ligarConteudo(); return;
+  }
+  let aba = "Histórico diário";
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Indicadores históricos e previsões", "Avanço documental • comportamento das pendências • evolução do SIGEM", recarregarBtn)}
+    <div class="superficie filtros" data-tour="filtros" style="padding:8px">
+      <label>Disciplina dos estados<select id="i-esc">${opcoes(ESCOPOS)}</select></label>
+      <label>Período<select id="i-per">${opcoes(PERIODOS.map((p) => p[0]), "Últimos 30 dias")}</select></label>
+      <button class="btn" id="i-limpar">Limpar filtros</button>
+      <span class="mudo" style="padding-bottom:8px">Consolidações são totais gerais. Cartões e gráficos recalculam pela disciplina e pelo período escolhidos.</span>
+    </div>
+    <div class="grade-cartoes" id="i-cartoes"></div>
+    <div class="grade-3" id="i-graficos"></div>
+    ${abas(["Histórico diário", "Consolidações"], aba)}
+    ${contagemLinha("Indicadores")}${corpoTabela}</div>`;
+  const noPeriodo = (rows) => {
+    const dias = PERIODOS.find((p) => p[0] === $("i-per").value)[1];
+    if (!dias) return rows;
+    const piso = new Date(Date.now() - (dias - 1) * 864e5).toISOString().slice(0, 10);
+    return rows.filter((r) => r.day >= piso);
+  };
+  const aplicar = (pag = 0) => {
+    const esc_ = $("i-esc").value, obs = noPeriodo(h.observations || []), exe = noPeriodo(h.executions || []);
+    const ult = obs[obs.length - 1], v = ult ? ult.scopes[esc_] || {} : {};
+    $("i-cartoes").innerHTML = cartao("Taxonomias observadas", "layers", COR.amber, ult ? fmt(v.total) : "—")
+      + cartao("Aprovadas na última GRD", "check", COR.green, ult ? fmt(v.approved) : "—", ult ? pct(v.approved, v.total) : "")
+      + cartao("Pendências operacionais", "alert", COR.gold, ult ? fmt((v.total || 0) - (v.approved || 0)) : "—")
+      + cartao("Aguardando SIGEM (consultivo)", "send", COR.amber, ult && v.wait !== null ? fmt(v.wait) : "—");
+    $("i-graficos").innerHTML = `<div class="superficie bloco" style="min-height:0"><h3 class="sec">Situação documental</h3><div class="mudo">Estado último por taxonomia, entre revisões</div>${graficoDatas(IND_STATUS.map(([k, n, c]) => [n, c, obs.map((r) => [r.day, r.reliable ? r.scopes[esc_]?.[k] ?? null : null])]))}</div>
+      <div class="superficie bloco" style="min-height:0"><h3 class="sec">Aprovações × SIGEM</h3><div class="mudo">Classificação consultiva • mesma taxonomia + REV</div>${graficoDatas(IND_SIGEM.map(([k, n, c]) => [n, c, obs.map((r) => [r.day, r.sigem_available ? r.scopes[esc_]?.[k] ?? null : null])]))}</div>
+      <div class="superficie bloco" style="min-height:0"><h3 class="sec">Volume consolidado • geral</h3><div class="mudo">Última consolidação do dia</div>${graficoDatas([["Registros", COR.amber, exe.map((r) => [r.day, r.consolidated])]])}</div>`;
+    if (aba === "Histórico diário") {
+      const lista = [...obs].reverse();
+      $("contagem").textContent = `${fmt(lista.length)} data(s) observada(s) • ${esc_}`;
+      tabela(["Data", "Base confirmada", "Qualidade", "Total", "Aprovadas", "Aprovação %", "Reprovadas", "Em análise", "Revisar", "Postadas", "Aguardando envio", "Recusadas", "Verificar SIGEM", "Controle da fila"], lista,
+        (r) => { const s = r.scopes[esc_] || {}; const d = (k) => [s[k] ?? "—"]; return [[r.day], [quando(r.base_time)], [r.reliable ? "CONFIÁVEL" : "ATENÇÃO"], d("total"), d("approved"), [s.total ? (100 * s.approved / s.total).toFixed(2).replace(".", ",") : "—"], d("denied"), d("analysis"), d("review"), d("sent"), d("wait"), d("refused"), d("verify"), [r.send_safe ? "CANDIDATOS A CONFERIR" : "BLOQUEADA"]]; },
+        pag, aplicar, (r) => ($("detalhe").textContent = r ? `Observação: ${quando(r.observed)}\nBase: ${quando(r.base_time)} | ${r.note || ""}\nSIGEM: ${r.sigem_note || "—"}` : "Selecione uma data para ver o contexto da observação."));
+    } else {
+      const lista = [...exe].reverse();
+      $("contagem").textContent = `${fmt(lista.length)} dia(s) com execução`;
+      tabela(["Data", "Execuções", "Novos arquivos", "Arquivos editados", "Sem alteração", "Erros de leitura", "Ausentes (última execução)", "Removidos", "Registros consolidados (última execução)", "Execuções com alertas"], lista,
+        (r) => [[r.day], [r.count], [r.imported], [r.updated], [r.cached], [r.errors], [r.missing], [r.removed], [r.consolidated], [r.problem_runs]],
+        pag, aplicar, (r) => ($("detalhe").textContent = r ? `${r.day}: ${r.count} execução(ões), ${r.imported} novos, ${r.updated} editados, ${r.errors} erros.` : "Totais gerais por dia; não é produtividade individual."));
+    }
+  };
+  $("conteudo").querySelectorAll(".aba-btn").forEach((b) => (b.onclick = () => {
+    aba = b.dataset.aba; $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); aplicar(0);
+  }));
+  ["i-esc", "i-per"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
+  $("i-limpar").onclick = () => { $("i-esc").value = "Geral"; $("i-per").value = "Últimos 30 dias"; aplicar(0); };
+  ligarConteudo();
+  aplicar(0);
+}
+
+// Exportações: arquivos para Excel com os dados publicados, conforme as áreas do perfil.
+function desenharExportacoes() {
+  const recs = base.consulta.records;
+  const itens = [
+    ["Central de consulta", "Consulta completa", "Todos os registros da base publicada, com as colunas da Central de consulta.", "Consulta_completa", () => exportarCSV("Consulta_completa",
+      ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Situação fonte", "Tipo", "Status SGP", "Comentário"], recs,
+      (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", r.raw[5]])],
+    ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarCSV("Pendencias",
+      ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], base.pending, (p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail])],
+    ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarCSV("Envio_SIGEM",
+      ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Critério", "Controle de envio"], base.deliveries || [],
+      (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, d.reason, liberacao(d)])],
+    ["Emissões", "Numerações de GRD", "Controle de emissões: números utilizados, lacunas e livres.", "Emissoes", async () => {
+      const m = await baixarSecao("emissoes"); if (!m) return aviso("Emissões indisponíveis para o seu perfil.");
+      exportarCSV("Emissoes", ["GRD", "Situação", "Disciplina", "Origem", "Data emissão", "Registrada em", "Referência"], m.entries || [], (x) => [padGrd(x.number), x.state, x.discipline, x.origin, x.emission_date ?? "", quando(x.observed_at), x.reference ?? ""]);
+    }],
+    ["Auditoria", "Achados da auditoria", "Achados da auditoria automática com evidência e ação.", "Auditoria", async () => {
+      const a = await baixarSecao("auditoria"); if (!a) return aviso("Auditoria indisponível para o seu perfil.");
+      exportarCSV("Auditoria", ["Criticidade", "Categoria", "Disciplina", "GRD", "Taxonomia / TAG", "REV", "Evidência", "Ação"], a.findings || [], (f) => [f.severity, f.category, f.discipline, f.grd, f.tax || f.tag, f.rev ?? "", f.detail, f.action ?? ""]);
+    }],
+    ["Indicadores", "Indicadores diários", "Histórico diário de situação documental e SIGEM (Geral).", "Indicadores", () => {
+      const obs = extras.indicadores?.observations || []; if (!obs.length) return aviso("Indicadores indisponíveis nesta publicação.");
+      exportarCSV("Indicadores", ["Data", "Escopo", "Total", "Aprovadas", "Reprovadas", "Em análise", "Revisar", "Postadas", "Aguardando envio", "Recusadas", "Verificar SIGEM"],
+        obs.flatMap((r) => ESCOPOS.filter((e) => r.scopes[e]).map((e) => [r, e])), ([r, e]) => { const s = r.scopes[e]; return [r.day, e, s.total, s.approved, s.denied, s.analysis, s.review, s.sent ?? "", s.wait ?? "", s.refused ?? "", s.verify ?? ""]; });
+    }],
+  ].filter(([area]) => permitido(area));
+  $("conteudo").innerHTML = `<div class="pagina">
+    ${secao("Exportações", "Arquivos para o Excel (CSV) com os dados da base publicada • conforme as áreas do seu perfil")}
+    <div class="grade-3" data-tour="filtros">${itens.map(([area, titulo, desc, , ], i) => `<div class="superficie bloco" style="min-height:0;gap:8px">
+      <h3 class="sec">${titulo}</h3><div class="mudo">${desc}</div><div class="mudo pequeno">Área: ${area}</div>
+      <div><button class="btn primario" data-exp="${i}">${ico("export")}Exportar</button></div></div>`).join("")}</div>
+    <div class="mudo">Também é possível exportar só o resultado filtrado pelo botão <b>Exportar filtro</b> em cada área. O arquivo abre direto no Excel.</div></div>`;
+  $("conteudo").querySelectorAll("[data-exp]").forEach((b) => (b.onclick = () => itens[Number(b.dataset.exp)][4]()));
 }
 
 function ligarConteudo() {
