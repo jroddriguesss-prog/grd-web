@@ -333,6 +333,16 @@ button.evento:hover{border-color:var(--amber)}
 .chip-ex:hover{border-color:var(--amber);color:var(--amber2)}
 @media (max-width:900px){.quadro{grid-template-columns:repeat(4,240px)}.ba{grid-template-columns:110px 1fr auto}}
 
+/* App instalável */
+.login-instalar{margin-top:8px;width:100%;min-height:38px;display:flex;align-items:center;justify-content:center;gap:8px;background:transparent;border:1px dashed var(--line2);border-radius:2px;color:var(--amber2);font:inherit;font-weight:600;cursor:pointer}
+.login-instalar:hover{border-color:var(--amber);background:#1E1A10}
+.login-instalar img{width:20px;height:20px}
+.so-instalar[hidden]{display:none}
+.modal-fundo{position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;z-index:300;padding:16px}
+.modal{background:var(--panel);border:1px solid var(--amber);border-radius:4px;max-width:520px;width:100%;padding:18px;display:flex;flex-direction:column;gap:12px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.guia-passos{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;line-height:1.45}
+@media (display-mode: standalone){.so-instalar{display:none!important}}
+
 /* Tutorial guiado */
 .tour{position:fixed;inset:0;z-index:80}
 .tour-foco{position:fixed;border:2px solid var(--amber);border-radius:6px;box-shadow:0 0 0 9999px rgba(8,9,11,.72),0 0 18px rgba(245,165,36,.45);transition:all .25s ease;pointer-events:none}

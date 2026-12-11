@@ -1706,6 +1706,54 @@ $("recarregar").onclick = () => { $("menu-conta").hidden = true; carregar(); };
 $("btn-tutorial").onclick = () => iniciarTutorial(irPara);
 $("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; iniciarTutorial(irPara); };
 $("menu-minha-conta").onclick = () => { $("menu-conta").hidden = true; irPara("Minha conta"); };
+
+// =====================================================================================
+// App instalável (PWA): o app instalado é este mesmo site, com ícone e janela próprios.
+// =====================================================================================
+let pedidoInstalar = null;
+const appInstalado = () => matchMedia("(display-mode: standalone)").matches || matchMedia("(display-mode: window-controls-overlay)").matches || navigator.standalone === true;
+function atualizarInstalar() { document.querySelectorAll(".so-instalar").forEach((b) => (b.hidden = appInstalado())); }
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); pedidoInstalar = e; atualizarInstalar(); });
+window.addEventListener("appinstalled", () => {
+  pedidoInstalar = null; atualizarInstalar(); fecharGuia();
+  aviso("✓ App GRD instalado. Ele abre pelo ícone na área de trabalho ou no menu Iniciar e é sempre igual ao site.");
+});
+matchMedia("(display-mode: standalone)").addEventListener?.("change", atualizarInstalar);
+function fecharGuia() { document.getElementById("guia-instalar")?.remove(); }
+function guiaInstalar() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const android = /Android/.test(ua), edge = /Edg\//.test(ua), firefox = /Firefox\//.test(ua), samsung = /SamsungBrowser/.test(ua);
+  const passos = ios ? ["No <b>Safari</b>, toque em <b>Compartilhar</b> (quadrado com seta para cima).", "Escolha <b>Adicionar à Tela de Início</b>.", "Confirme o nome <b>GRD</b> e toque em <b>Adicionar</b>."]
+    : android ? ["Toque no menu <b>⋮</b> do navegador.", `Escolha <b>${samsung ? "Adicionar página a › Tela inicial" : "Instalar app"}</b> (ou <b>Adicionar à tela inicial</b>).`, "Confirme: o ícone GRD aparece junto dos outros apps."]
+    : firefox ? ["O Firefox não instala apps de sites.", "Abra este endereço no <b>Google Chrome</b> ou no <b>Microsoft Edge</b>.", "Clique em <b>Instalar o app GRD</b> de novo."]
+    : edge ? ["Clique no menu <b>…</b> do Edge (canto superior direito).", "Escolha <b>Aplicativos › Instalar este site como aplicativo</b>.", "Depois de instalar, marque <b>Criar atalho na área de trabalho</b> e, se quiser, <b>Fixar na barra de tarefas</b>."]
+    : ["Clique no ícone de instalar na barra de endereço (monitor com seta) ou no menu <b>⋮</b> do Chrome.", "Escolha <b>Transmitir, salvar e compartilhar › Instalar página como app</b> (ou <b>Instalar GRD</b>).", "O GRD ganha ícone na área de trabalho e no menu Iniciar."];
+  fecharGuia();
+  const d = document.createElement("div");
+  d.id = "guia-instalar"; d.className = "modal-fundo";
+  d.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="guia-tit">
+    <div class="linha" style="gap:12px"><img src="icone-192.png" alt="" width="48" height="48"><div><h3 class="sec" id="guia-tit">Instalar o app GRD</h3><div class="mudo">O app instalado é este mesmo site: mesmo login, mesmos dados e as mesmas telas. Tudo o que muda aqui aparece no app, e vice-versa.</div></div></div>
+    <ol class="guia-passos">${passos.map((p) => `<li>${p}</li>`).join("")}</ol>
+    <div class="linha"><span class="esp"></span><button class="btn primario" id="guia-ok">Entendi</button></div></div>`;
+  document.body.appendChild(d);
+  d.onclick = (e) => { if (e.target === d) fecharGuia(); };
+  $("guia-ok").onclick = fecharGuia;
+}
+async function instalarApp() {
+  $("menu-conta").hidden = true;
+  if (appInstalado()) { aviso("Você já está usando o app instalado."); return; }
+  if (!pedidoInstalar) { guiaInstalar(); return; }
+  pedidoInstalar.prompt();
+  const r = await pedidoInstalar.userChoice.catch(() => null);
+  pedidoInstalar = null;
+  if (r?.outcome !== "accepted") aviso("Instalação cancelada. Você pode instalar depois pelo menu Conta.");
+}
+$("instalar-login").onclick = instalarApp;
+$("menu-instalar").onclick = instalarApp;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharGuia(); });
+atualizarInstalar();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => { /* sem app instalável: o site funciona igual */ });
 $("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; };
 document.addEventListener("click", (e) => { if (!$("menu-conta").contains(e.target)) $("menu-conta").hidden = true; });
 $("nav-recolher").onclick = () => $("lateral").classList.toggle("recolhida");

@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>GRD | Centro de Controle • V5.6.2 • WEB</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#121417">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icone-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icone-apple.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="GRD">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -69,6 +78,7 @@
         <div id="erro-login" class="login-alerta" role="alert" hidden></div>
         <p class="login-nota">Conexão HTTPS com a nuvem. Fontes nunca são alteradas; ações vão ao notebook com as regras do servidor.</p>
         <button type="submit" id="entrar" class="login-entrar">ENTRAR</button>
+        <button type="button" id="instalar-login" class="login-instalar so-instalar" title="Instala o GRD como aplicativo: ícone na área de trabalho e janela própria, sempre igual ao site."><img src="icone-192.png" alt=""> Instalar o app GRD neste aparelho</button>
         <div class="login-check">
           <div class="check-cab">VERIFICAÇÃO DO SISTEMA</div>
           <div class="check-l"><b>✓</b>&nbsp; Canal seguro HTTPS</div>
@@ -104,6 +114,7 @@
         <div id="menu-conta" class="menu" hidden>
           <div class="menu-info" id="conta-info"></div>
           <button id="menu-minha-conta" class="menu-item">Minha conta e senha</button>
+          <button id="menu-instalar" class="menu-item so-instalar">Instalar o app neste aparelho</button>
           <button id="recarregar" class="menu-item">Recarregar base</button>
           <button id="menu-tutorial" class="menu-item">Tutorial</button>
           <button id="sair" class="menu-item perigo">Sair</button>
