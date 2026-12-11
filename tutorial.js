@@ -5,7 +5,7 @@ const VISTO = "grd-web-tutorial-visto";
 // alvo: seletor CSS do elemento destacado (sem alvo = balão no centro).
 // area: área a abrir antes do passo. acao: função opcional executada antes de destacar.
 const PASSOS = [
-  { titulo: "Bem-vindo ao GRD na web", texto: "Este tutorial mostra, em poucos passos, como consultar a base do GRD pelo navegador ou pelo celular. Os dados são os mesmos do app e da nuvem, <b>somente leitura</b>: nada do que você faz aqui altera a base. Use <b>Próximo</b> ou as setas do teclado; <b>Esc</b> fecha." },
+  { titulo: "Bem-vindo ao GRD na web", texto: "Este tutorial mostra, em poucos passos, como consultar a base do GRD pelo navegador ou pelo celular. Os dados são os mesmos do app e da nuvem. Consultas não alteram nada; ações (consolidar, planejamento, automações, backup) viram <b>pedidos</b> que o notebook executa com as regras do servidor. Use <b>Próximo</b> ou as setas do teclado; <b>Esc</b> fecha." },
   { area: "Início", alvo: "#lateral", titulo: "Barra de navegação", texto: "As mesmas áreas do app, nos mesmos grupos. Áreas <b>acesas</b> abrem aqui; as <b>apagadas</b> ou não fazem parte do seu perfil ou existem só no app instalado. Passe o mouse sobre uma área apagada para ver o motivo. O botão <b>Navegação</b> recolhe a barra." },
   { area: "Início", alvo: "#busca-global", titulo: "Pesquisa rápida", texto: "Digite uma TAG, um número de GRD ou parte da taxonomia e tecle <b>Enter</b>: a Central de consulta abre já filtrada." },
   { area: "Início", alvo: ".conta", titulo: "Conta", texto: "Mostra seu usuário e perfil. Daqui você <b>recarrega a base</b> (para pegar a publicação mais recente), reabre este <b>tutorial</b> e <b>sai</b>. Sair também apaga o acesso lembrado neste aparelho." },

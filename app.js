@@ -3,6 +3,7 @@
 import { CONFIG } from "./config.js";
 import { ESQUEMA } from "./esquema.js";
 import { iniciarTutorial } from "./tutorial.js";
+import * as Assist from "./assistente.js";
 
 const $ = (id) => document.getElementById(id);
 const POR_PAGINA = 200;
@@ -15,10 +16,11 @@ let pub = null;      // última publicação
 let atual = "Início";
 
 // ---------------- HTTP / Supabase ----------------
-async function http(metodo, caminho, { corpo, token, bruto } = {}) {
+async function http(metodo, caminho, { corpo, token, bruto, prefer } = {}) {
   const headers = { apikey: CONFIG.chavePublica };
   if (token) headers.Authorization = "Bearer " + token;
   if (corpo !== undefined) headers["Content-Type"] = "application/json";
+  if (prefer) headers.Prefer = prefer;
   let r;
   try {
     r = await fetch(CONFIG.url + caminho, { method: metodo, headers, body: corpo === undefined ? undefined : JSON.stringify(corpo) });
@@ -28,10 +30,15 @@ async function http(metodo, caminho, { corpo, token, bruto } = {}) {
   if (!r.ok) {
     const e = new Error("HTTP " + r.status);
     e.status = r.status;
+    try { const d = await r.json(); e.detalhe = d.erro || d.message || d.msg || ""; } catch { e.detalhe = ""; }
     throw e;
   }
-  return bruto ? r : r.status === 204 ? null : r.json();
+  if (bruto) return r;
+  const t = await r.text();
+  return t ? JSON.parse(t) : null;
 }
+// Chamada autenticada com a sessão atual.
+const api = async (metodo, caminho, corpo, prefer) => http(metodo, caminho, { corpo, token: await tokenValido(), prefer });
 
 // "Lembrar meu acesso": a sessão (nunca a senha) fica no aparelho até o usuário sair.
 // Sem a opção, ela fica só nesta aba e some ao fechar o navegador.
@@ -221,10 +228,9 @@ const GRUPOS_INICIO = [
   ["01  •  OPERAÇÃO DIÁRIA", ["Consolidação", "Central de consulta", "Pendências", "Envio SIGEM", "Emissões", "Rastreabilidade"]],
   ["02  •  GESTÃO E ACOMPANHAMENTO", ["Visão geral", "Auditoria", "Automações", "Indicadores", "Assistente Inteligente", "Planejamento", "Histórico", "Exportações", "Backups", "Configurações"]],
 ];
-// Áreas com dados na publicação. Consolidação, Planejamento, Automações, Assistente,
-// Backups e Configurações dependem do servidor e continuam só no app instalado.
-const NA_WEB = new Set(["Visão geral", "Central de consulta", "Pendências", "Envio SIGEM", "Emissões", "Rastreabilidade",
-  "Histórico", "Exportações", "Indicadores", "Auditoria"]);
+// Todas as áreas funcionam na web. Leitura vem da base publicada e das cópias que o notebook
+// envia (espelho); ações que gravam no servidor viram pedidos que o notebook executa.
+const NA_WEB = new Set(Object.keys(AREAS));
 // Mesmas regras do app (acesso.py) e da nuvem (pode_area): áreas marcadas no usuário valem
 // sobre as do perfil; Configurações e Backups só para o Administrador.
 const COMUM = ["Visão geral", "Central de consulta", "Rastreabilidade", "Pendências", "Envio SIGEM", "Indicadores", "Histórico", "Planejamento"];
@@ -242,20 +248,35 @@ function permitido(n) {
   if (Array.isArray(sessao.areas)) return sessao.areas.includes(n);
   return (POR_PAPEL[sessao.papel] || []).includes(n);
 }
-const disponivel = (n) => NA_WEB.has(n) && permitido(n);
-const motivo = (n) => (!permitido(n) ? `${n} — sem permissão para o seu perfil` : `${n} — disponível apenas no app instalado`);
+// Manutenção: áreas bloqueadas pelo Administrador (tabela manutencao na nuvem).
+// Para os demais usuários a área fica apagada com o motivo; o Administrador continua entrando.
+let manutencao = {};   // area -> {motivo, por, desde}
+const souAdmin = () => sessao?.papel === "Administrador";
+const emManutencao = (n) => !!manutencao[n];
+async function lerManutencao() {
+  try { manutencao = Object.fromEntries((await api("GET", "/rest/v1/manutencao?select=area,motivo,por,desde")).map((m) => [m.area, m])); }
+  catch { /* tabela ainda não criada: nenhuma área em manutenção */ }
+}
+const disponivel = (n) => NA_WEB.has(n) && permitido(n) && (!emManutencao(n) || souAdmin());
+const motivo = (n) => (!permitido(n) ? `${n} — sem permissão para o seu perfil`
+  : emManutencao(n) ? `${n} — em manutenção${manutencao[n].motivo ? ": " + manutencao[n].motivo : ""}. Tente mais tarde.` : `${n} — indisponível`);
 
 function montarNav() {
   $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início">${ico("dashboard")}<span class="rot">Início</span></button>` +
     SECOES.map(([s, nomes]) => `<div class="nav-secao">${s}</div>` + nomes.map((n) => {
-      const ok = disponivel(n);
-      return `<button class="nav-item${ok ? "" : " off"}${atual === n ? " ativo" : ""}" data-area="${n}" title="${ok ? n : motivo(n)}">${ico(AREAS[n])}<span class="rot">${n}</span></button>`;
+      const ok = disponivel(n), m = emManutencao(n) && permitido(n);
+      return `<button class="nav-item${ok ? "" : " off"}${m ? " manut" : ""}${atual === n ? " ativo" : ""}" data-area="${n}" title="${ok && !m ? n : m && ok ? n + " — em manutenção (você entra como Administrador)" : motivo(n)}">${ico(AREAS[n])}<span class="rot">${n}</span>${m ? '<span class="selo-manut" aria-label="em manutenção">🔧</span>' : ""}</button>`;
     }).join("")).join("");
   $("nav").querySelectorAll(".nav-item").forEach((b) => (b.onclick = () => irPara(b.dataset.area)));
 }
 
+let manutLida = 0;
 function irPara(area, opcoes = {}) {
-  if (area !== "Início" && !disponivel(area)) { aviso(motivo(area) + "."); return; }
+  // Confere a manutenção de novo (no máximo a cada minuto) sem atrasar a navegação.
+  if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início"); } }); }
+  // "Minha conta" (senha e pedidos) é de todo usuário; a área Configurações completa é do Administrador.
+  if (area === "Minha conta") { if (disponivel("Configurações")) area = "Configurações"; else { atual = area; $("trilha").textContent = "CENTRO DE CONTROLE  /  MINHA CONTA"; montarNav(); desenharConfiguracoes(); return; } }
+  if (area !== "Início" && !disponivel(area)) { aviso(motivo(area).replace(/\.?$/, ".")); return; }
   atual = area;
   $("trilha").textContent = "CENTRO DE CONTROLE  /  " + area.toUpperCase();
   montarNav();
@@ -272,6 +293,18 @@ function irPara(area, opcoes = {}) {
   else if (area === "Auditoria") desenharAuditoria(opcoes);
   else if (area === "Indicadores") desenharIndicadores();
   else if (area === "Exportações") desenharExportacoes();
+  else if (area === "Consolidação") desenharConsolidacao();
+  else if (area === "Planejamento") desenharPlanejamento(opcoes);
+  else if (area === "Assistente Inteligente") desenharAssistente();
+  else if (area === "Automações") desenharAutomacoes();
+  else if (area === "Backups") desenharBackups();
+  else if (area === "Configurações") desenharConfiguracoes();
+  // Faixa fora do conteúdo: telas que carregam depois não a apagam.
+  let faixa = $("faixa-manut");
+  if (!faixa) { faixa = document.createElement("div"); faixa.id = "faixa-manut"; faixa.className = "faixa-manut"; $("conteudo").before(faixa); }
+  const mostrar = area !== "Início" && emManutencao(area) && souAdmin();
+  faixa.hidden = !mostrar;
+  if (mostrar) faixa.textContent = `🔧 ${area} em manutenção${manutencao[area].motivo ? ": " + manutencao[area].motivo : ""} — bloqueada para os demais usuários. Libere em Configurações › Manutenção.`;
 }
 
 // ---------------- Telas ----------------
@@ -1064,6 +1097,552 @@ function desenharExportacoes() {
   $("conteudo").querySelectorAll("[data-exp]").forEach((b) => (b.onclick = () => itens[Number(b.dataset.exp)][4]()));
 }
 
+// =====================================================================================
+// Ponte com o notebook: espelho (leitura) e pedidos (ações executadas pelo servidor)
+// =====================================================================================
+let notebook = null;   // {visto_em}
+async function lerNotebook() {
+  try { const r = await api("GET", "/rest/v1/espelho?select=dados&chave=eq.servidor"); notebook = r[0]?.dados || null; }
+  catch { notebook = null; }
+}
+const notebookOnline = () => !!notebook && Date.now() - Date.parse(notebook.visto_em) < 4 * 60000;
+function seloNotebook() {
+  if (!notebook) return `<span class="selo-nb off" title="A ponte do notebook ainda não enviou sinal.">● Notebook: sem sinal</span>`;
+  const min = Math.max(0, Math.round((Date.now() - Date.parse(notebook.visto_em)) / 60000));
+  return notebookOnline() ? `<span class="selo-nb on" title="Pedidos são executados em até 1 minuto.">● Notebook ligado • visto há ${min} min</span>`
+    : `<span class="selo-nb off" title="Pedidos ficam na fila por até 2 horas e são executados quando o notebook ligar.">● Notebook desligado • visto ${quandoLocal(notebook.visto_em)}</span>`;
+}
+async function lerEspelho(chave) {
+  const r = await api("GET", `/rest/v1/espelho?select=dados,atualizado_em&chave=eq.${encodeURIComponent(chave)}`);
+  return r[0] ? { ...r[0].dados, _em: r[0].atualizado_em } : null;
+}
+const reqId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const ESTADO_PEDIDO = { PENDENTE: COR.gold, EXECUTANDO: COR.blue, "CONCLUÍDO": COR.green, RECUSADO: COR.red, FALHA: COR.red, EXPIRADO: COR.muted };
+
+// Envia o pedido e acompanha até o notebook responder (ou até 3 min; depois segue em "Meus pedidos").
+async function pedir(tipo, dados, rotulo, aoConcluir) {
+  if (!notebookOnline() && !confirm(`${rotulo}\n\nO notebook parece desligado. O pedido fica na fila por até 2 horas e só é executado quando ele ligar. Enviar mesmo assim?`)) return null;
+  let p;
+  try { p = (await api("POST", "/rest/v1/pedidos", { usuario: sessao.usuario, tipo, dados }, "return=representation"))[0]; }
+  catch (e) { aviso(e.status === 403 || e.status === 401 ? "Pedido recusado pela nuvem: sem permissão, área em manutenção ou 10 pedidos já aguardando." : "Não foi possível enviar o pedido: " + (e.detalhe || e.message)); return null; }
+  const painel = document.createElement("div");
+  painel.className = "aviso pedido-vivo";
+  $("avisos").appendChild(painel);
+  const t0 = Date.now();
+  let fim = null;
+  while (Date.now() - t0 < 180000) {
+    painel.innerHTML = `<b>${esc(rotulo)}</b><br>Pedido nº ${p.id}: <span style="color:${ESTADO_PEDIDO[p.estado]}">${p.estado === "PENDENTE" ? "aguardando o notebook…" : p.estado === "EXECUTANDO" ? "executando no notebook…" : p.estado}</span>`;
+    if (!["PENDENTE", "EXECUTANDO"].includes(p.estado)) { fim = p; break; }
+    await new Promise((r) => setTimeout(r, 4000));
+    try { p = (await api("GET", `/rest/v1/pedidos?select=*&id=eq.${p.id}`))[0] || p; } catch { /* tenta de novo */ }
+  }
+  painel.remove();
+  if (!fim) { aviso(`Pedido nº ${p.id} continua na fila. Acompanhe em Configurações › Meus pedidos.`); return p; }
+  aviso(`${fim.estado === "CONCLUÍDO" ? "✓" : "✗"} ${fim.mensagem || fim.estado}`);
+  if (fim.estado === "CONCLUÍDO" && aoConcluir) await aoConcluir(fim);
+  return fim;
+}
+const semEspelho = (titulo, sub, oque) => `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie mudo">
+  ${oque} ainda não foi enviado pelo notebook. Isso acontece na primeira execução da ponte (tarefa "GRD Pedidos Nuvem", a cada 1 minuto com o notebook ligado).<br><br>${seloNotebook()}</div></div>`;
+
+// ---------------- Consolidação ----------------
+async function desenharConsolidacao() {
+  carregando("Consultando o notebook…");
+  let c = null;
+  try { await lerNotebook(); c = await lerEspelho("consolidacao"); } catch (e) { aviso(e.message); } finally { carregando(""); }
+  if (atual !== "Consolidação") return;
+  const pode = sessao.papel === "Administrador" || sessao.papel === "Supervisor";
+  const res = c?.resumo || {};
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Consolidação", "Leitura das conferências na rede e publicação na nuvem • executada pelo notebook", recarregarBtn)}
+    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${seloNotebook()}<span class="esp"></span>
+      <span class="mudo">Base publicada em ${quandoLocal(pub.criada_em)} • consolidada em ${quando(base.last_run)}</span></div>
+    <div class="grade-cartoes">
+      ${cartao("Última consolidação", "refresh", c?.falha ? COR.red : COR.green, c?.ultima ? quando(c.ultima).slice(0, 16) : "—", "", "", true)}
+      ${cartao("Arquivos lidos", "files", COR.amber, fmt(res["Arquivos lidos"]), "", "", true)}
+      ${cartao("Arquivos com erro", "alert", res["Arquivos com erro"] ? COR.red : COR.green, fmt(res["Arquivos com erro"]), "", "", true)}
+      ${cartao("Registros consolidados", "database", COR.amber, fmt(base.totals?.consolidated), "", "", true)}
+    </div>
+    <div class="superficie bloco" style="min-height:0;gap:10px">
+      <h3 class="sec">Consolidar agora</h3>
+      <div class="mudo">Lê as conferências que mudaram (modo incremental, igual ao botão do app) e publica a base nova na nuvem. A publicação automática já roda a cada 30 minutos em dias úteis; use este botão quando precisar antes.</div>
+      <div><button class="btn primario" id="consolidar" ${pode ? "" : "disabled"}>${ico("refresh")}Consolidar e publicar agora</button>
+      ${pode ? "" : '<span class="mudo" style="margin-left:8px">Somente Supervisor ou Administrador com a área Consolidação.</span>'}</div>
+    </div>
+    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Execuções recentes no notebook</h3>
+      ${c ? `<div class="tabela-caixa"><table><thead><tr><th>Início</th><th>Modo</th><th>Situação</th></tr></thead><tbody>${(c.execucoes || []).map((e) => `<tr><td>${quando(e[0])}</td><td>${esc(e[1])}</td><td>${esc(e[2] || "—")}</td></tr>`).join("")}</tbody></table></div>` : '<div class="mudo">Ainda sem cópia enviada pelo notebook.</div>'}
+    </div>
+    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Resumo da última consolidação</h3>
+      <pre class="detalhe" style="display:block">${esc(Object.entries(res).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("\n") || "—")}</pre></div></div>`;
+  ligarConteudo();
+  const b = $("consolidar");
+  if (b) b.onclick = async () => {
+    if (!confirm("Consolidar as conferências agora e publicar a base nova na nuvem?")) return;
+    b.disabled = true;
+    await pedir("consolidar", {}, "Consolidar e publicar agora", async () => { await carregar(); });
+    if ($("consolidar")) $("consolidar").disabled = false;
+  };
+}
+
+// ---------------- Planejamento (mesmas regras de planejamento.Board) ----------------
+let planFiltro = { resp: "Todos", disc: "Todas", termo: "", minhas: false };
+async function desenharPlanejamento({ abrir } = {}) {
+  carregando("Carregando o planejamento…");
+  let q = null, av = null;
+  try { await lerNotebook(); [q, av] = await Promise.all([lerEspelho("planejamento"), lerEspelho("avisos:" + sessao.usuario)]); } catch (e) { aviso(e.message); } finally { carregando(""); }
+  if (atual !== "Planejamento") return;
+  if (!q) { $("conteudo").innerHTML = semEspelho("Planejamento", "Quadro da equipe", "O quadro de planejamento"); ligarConteudo(); return; }
+  const gerente = q.managers.includes(sessao.papel), editor = q.editors.includes(sessao.papel);
+  const hoje = q.today, mt = q.metrics || {};
+  const COR_ST = { "A fazer": COR.muted, "Em andamento": COR.blue, "Em revisão": COR.gold, "Concluída": COR.green };
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Planejamento", "Quadro de atividades, inspeções, não conformidades e metas • alterações executadas pelo notebook", `<div class="linha">${gerente ? `<button class="btn primario" id="p-nova">${ico("kanban")}Nova atividade</button>` : ""}${recarregarBtn}</div>`)}
+    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${seloNotebook()}<span class="esp"></span><span class="mudo">Cópia do quadro de ${quandoLocal(q._em)}</span></div>
+    <div class="grade-cartoes">
+      ${cartao("Em aberto", "kanban", COR.amber, fmt(mt.open), "", "", true)}
+      ${cartao("Vencidas", "alert", mt.late ? COR.red : COR.green, fmt(mt.late), "", "", true)}
+      ${cartao("Minhas em aberto", "check", COR.blue, fmt(q.items.filter((i) => i.owner === sessao.usuario && i.status !== "Concluída").length), "", "", true)}
+      ${cartao("Avisos não lidos", "history", av?.unread ? COR.gold : COR.green, fmt(av?.unread || 0), "", "", true)}
+    </div>
+    <div class="superficie filtros" style="padding:8px">
+      <label>Responsável<select id="p-resp">${opcoes(["Todos", ...q.users], planFiltro.resp)}</select></label>
+      <label>Disciplina<select id="p-disc">${opcoes(["Todas", ...q.disciplines], planFiltro.disc)}</select></label>
+      <label style="flex:1;min-width:200px">Pesquisa<input id="p-termo" type="search" placeholder="Título, TAG ou ID" value="${esc(planFiltro.termo)}"></label>
+      <label class="chk"><input type="checkbox" id="p-minhas" ${planFiltro.minhas ? "checked" : ""}> Só as minhas</label>
+      <button class="btn" id="p-avisos">${ico("history")}Avisos${av?.unread ? ` (${av.unread})` : ""}</button>
+    </div>
+    <div class="quadro" id="p-quadro"></div>
+    <div id="p-detalhe"></div></div>`;
+  ligarConteudo();
+  const desenharQuadro = () => {
+    const tm = dobrar(planFiltro.termo);
+    const it = q.items.filter((i) => (planFiltro.resp === "Todos" || i.owner === planFiltro.resp) && (planFiltro.disc === "Todas" || i.discipline === planFiltro.disc)
+      && (!planFiltro.minhas || i.owner === sessao.usuario) && (!tm || dobrar(`${i.id} ${i.title} ${i.tag}`).includes(tm)));
+    $("p-quadro").innerHTML = q.states.map((st) => {
+      const col = it.filter((i) => i.status === st);
+      return `<div class="coluna"><div class="col-tit" style="border-color:${COR_ST[st]}">${st}<span class="mudo">${col.length}</span></div>${col.map((i) => {
+        const vencida = i.status !== "Concluída" && i.due < hoje;
+        return `<button class="tarefa" data-id="${i.id}"><div class="t-top"><span class="mudo">#${i.id} • ${esc(i.kind)}</span><span class="prio p-${esc(i.priority)}">${esc(i.priority)}</span></div>
+          <b>${esc(i.title)}</b><div class="mudo">${esc(i.tag || "")}</div>
+          <div class="t-pe"><span>${esc(i.owner)}</span><span style="color:${vencida ? COR.red : "inherit"}">${vencida ? "Vencida " : "Prazo "}${esc(i.due)}</span></div>
+          ${i.kind === "Meta" ? `<div class="trilho" style="margin-top:6px"><div style="width:${Math.min(100, 100 * i.progress / Math.max(1, i.target))}%;background:${COR.green}"></div></div>` : ""}</button>`;
+      }).join("") || '<div class="mudo" style="padding:8px">—</div>'}</div>`;
+    }).join("");
+    $("p-quadro").querySelectorAll(".tarefa").forEach((b) => (b.onclick = () => abrirTarefa(Number(b.dataset.id))));
+  };
+  const VAZIO = { kind: "Atividade", title: "", tag: "", discipline: "Geral", owner: sessao.usuario, priority: "Normal", due: hoje, status: "A fazer", description: "", checklist: [], evidence: "", action: "", target: 0, progress: 0 };
+  const abrirTarefa = (id) => {
+    const d = id ? q.details[String(id)] : { item: { ...VAZIO, id: 0, revision: 0, author: sessao.usuario, created: "", updated: "" }, events: [] };
+    if (!d) { aviso("Atividade não encontrada na cópia do quadro."); return; }
+    const i = d.item;
+    const dono = i.owner === sessao.usuario;
+    const podeEditar = editor && (gerente || (dono && i.status !== "Concluída"));
+    const escopo = gerente;   // título, tipo, TAG, disciplina, responsável, prioridade, prazo, descrição e meta
+    const dis = (campoEscopo) => (!podeEditar || (campoEscopo && !escopo) ? "disabled" : "");
+    const estados = q.states;   // as regras de conclusão/reabertura são conferidas no servidor
+    $("p-detalhe").innerHTML = `<div class="superficie bloco" style="min-height:0;gap:10px">
+      <div class="linha"><h3 class="sec">${id ? `#${i.id} • ${esc(i.title)}` : "Nova atividade"}</h3><span class="esp"></span><button class="btn" id="t-fechar">Fechar</button></div>
+      ${id ? `<div class="mudo">Criada por ${esc(i.author)} em ${quando(i.created)} • atualizada em ${quando(i.updated)} • revisão ${i.revision}</div>` : ""}
+      <div class="form-grade">
+        <label>Tipo<select id="t-kind" ${dis(true)}>${opcoes(q.kinds, i.kind)}</select></label>
+        <label style="grid-column:span 2">Título<input id="t-title" maxlength="180" value="${esc(i.title)}" ${dis(true)}></label>
+        <label>TAG / documento<input id="t-tag" maxlength="250" value="${esc(i.tag)}" ${dis(true)}></label>
+        <label>Disciplina<select id="t-disc" ${dis(true)}>${opcoes(q.disciplines, i.discipline)}</select></label>
+        <label>Responsável<select id="t-owner" ${dis(true)}>${opcoes([...new Set([...q.users, i.owner])], i.owner)}</select></label>
+        <label>Prioridade<select id="t-prio" ${dis(true)}>${opcoes(q.priorities, i.priority)}</select></label>
+        <label>Prazo<input id="t-due" type="date" value="${esc(i.due)}" ${dis(true)}></label>
+        <label>Status<select id="t-status" ${dis(false)}>${opcoes(estados, i.status)}</select></label>
+        <label>Meta<input id="t-target" type="number" min="0" max="1000000" value="${i.target || 0}" ${dis(true)}></label>
+        <label>Progresso<input id="t-progress" type="number" min="0" max="1000000" value="${i.progress || 0}" ${dis(false)}></label>
+      </div>
+      <label>Descrição<textarea id="t-desc" rows="3" maxlength="4000" ${dis(true)}>${esc(i.description)}</textarea></label>
+      <div><b>Checklist</b> <span class="mudo">(Inspeção: todos marcados e evidência para concluir)</span>
+        <div id="t-check">${(i.checklist || []).map((c, k) => `<label class="chk"><input type="checkbox" data-k="${k}" ${c.done ? "checked" : ""} ${dis(false)}> <span class="ck-txt">${esc(c.text)}</span></label>`).join("") || '<div class="mudo">Sem itens.</div>'}</div>
+        ${podeEditar && escopo ? `<div class="linha" style="margin-top:6px"><input id="t-novo-item" maxlength="240" placeholder="Novo item do checklist" style="flex:1"><button class="btn" id="t-add">Adicionar</button></div>` : ""}</div>
+      <label>Evidência<textarea id="t-evid" rows="2" maxlength="4000" ${dis(false)}>${esc(i.evidence)}</textarea></label>
+      <label>Ação corretiva<textarea id="t-acao" rows="2" maxlength="4000" ${dis(false)}>${esc(i.action)}</textarea></label>
+      <div class="linha">${podeEditar ? `<button class="btn primario" id="t-salvar">${ico("check")}Salvar</button>` : `<span class="mudo">${editor ? "Somente o responsável e a supervisão editam esta atividade." : "Seu perfil é somente leitura no planejamento."}</span>`}</div>
+      ${id ? `<h3 class="sec" style="margin-top:6px">Comentários e histórico</h3>
+        ${editor && (gerente || dono) ? `<div class="linha"><input id="t-coment" maxlength="2000" placeholder="Comentário (use @usuario para avisar)" style="flex:1"><button class="btn" id="t-comentar">Comentar</button></div>` : ""}
+        <div class="eventos">${d.events.map((e) => `<div class="evento"><span class="mudo">${quando(e.stamp)} • ${esc(e.actor)} • ${esc(e.kind)}</span><div>${esc(String(e.detail).split("\n")[0])}</div></div>`).join("") || '<div class="mudo">Sem eventos.</div>'}</div>` : ""}
+    </div>`;
+    $("p-detalhe").scrollIntoView({ behavior: "smooth", block: "start" });
+    let checklist = (i.checklist || []).map((c) => ({ ...c }));
+    $("t-fechar").onclick = () => ($("p-detalhe").innerHTML = "");
+    $("t-check").querySelectorAll("input[data-k]").forEach((c) => (c.onchange = () => (checklist[Number(c.dataset.k)].done = c.checked)));
+    if ($("t-add")) $("t-add").onclick = () => {
+      const t = $("t-novo-item").value.trim(); if (!t) return;
+      checklist.push({ text: t, done: false });
+      $("t-check").insertAdjacentHTML("beforeend", `<label class="chk"><input type="checkbox" data-k="${checklist.length - 1}"> <span class="ck-txt">${esc(t)}</span></label>`);
+      const novo = $("t-check").querySelector(`input[data-k="${checklist.length - 1}"]`); novo.onchange = () => (checklist[Number(novo.dataset.k)].done = novo.checked);
+      $("t-novo-item").value = "";
+    };
+    if ($("t-salvar")) $("t-salvar").onclick = async () => {
+      const data = { kind: $("t-kind").value, title: $("t-title").value, tag: $("t-tag").value, discipline: $("t-disc").value, owner: $("t-owner").value,
+        priority: $("t-prio").value, due: $("t-due").value, status: $("t-status").value, description: $("t-desc").value, checklist,
+        evidence: $("t-evid").value, action: $("t-acao").value, target: parseInt($("t-target").value || "0", 10), progress: parseInt($("t-progress").value || "0", 10) };
+      if (!data.title.trim() || !data.due) { aviso("Informe o título e o prazo."); return; }
+      $("t-salvar").disabled = true;
+      await pedir("plan_salvar", { id: i.id || 0, revision: i.revision || 0, data }, id ? `Salvar atividade #${id}` : "Criar atividade", () => desenharPlanejamento({}));
+      if ($("t-salvar")) $("t-salvar").disabled = false;
+    };
+    if ($("t-comentar")) $("t-comentar").onclick = async () => {
+      const m = $("t-coment").value.trim(); if (!m) return;
+      $("t-comentar").disabled = true;
+      await pedir("plan_comentar", { id: i.id, message: m }, `Comentar na atividade #${i.id}`, () => desenharPlanejamento({ abrir: i.id }));
+      if ($("t-comentar")) $("t-comentar").disabled = false;
+    };
+  };
+  const ligar = (id, campo, ev = "change") => $(id).addEventListener(ev, () => { planFiltro[campo] = id === "p-minhas" ? $(id).checked : $(id).value; desenharQuadro(); });
+  ligar("p-resp", "resp"); ligar("p-disc", "disc"); ligar("p-minhas", "minhas"); comAtraso($("p-termo"), () => { planFiltro.termo = $("p-termo").value; desenharQuadro(); });
+  if ($("p-nova")) $("p-nova").onclick = () => abrirTarefa(0);
+  $("p-avisos").onclick = () => {
+    const lista = av?.notifications || [];
+    $("p-detalhe").innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><div class="linha"><h3 class="sec">Avisos</h3><span class="esp"></span>
+      ${av?.unread ? `<button class="btn" id="av-lidos">Marcar todos como lidos</button>` : ""}<button class="btn" id="av-fechar">Fechar</button></div>
+      ${lista.map((a) => `<button class="evento aviso-item${a.seen ? "" : " novo"}" data-item="${a.item}"><span class="mudo">${quando(a.stamp)}</span><div>${esc(a.detail)}</div></button>`).join("") || '<div class="mudo">Sem avisos.</div>'}</div>`;
+    $("av-fechar").onclick = () => ($("p-detalhe").innerHTML = "");
+    $("p-detalhe").querySelectorAll(".aviso-item").forEach((b) => (b.onclick = () => abrirTarefa(Number(b.dataset.item))));
+    if ($("av-lidos")) $("av-lidos").onclick = () => pedir("plan_lido", {}, "Marcar avisos como lidos", () => desenharPlanejamento({}));
+  };
+  desenharQuadro();
+  if (abrir) abrirTarefa(abrir);
+}
+
+// ---------------- Assistente Inteligente (motor no navegador, igual ao do app) ----------------
+const CHAVE_CONVERSAS = () => "grd-web-assistente:" + sessao.usuario;
+let conversa = null;
+function conversas() { try { return JSON.parse(localStorage.getItem(CHAVE_CONVERSAS()) || "[]"); } catch { return []; } }
+function guardarConversa(c) {
+  const lista = conversas().filter((x) => x.id !== c.id);
+  lista.unshift({ ...c, updated: Date.now() });
+  localStorage.setItem(CHAVE_CONVERSAS(), JSON.stringify(lista.slice(0, 30)));
+}
+async function modeloAssistente(pergunta, anterior) {
+  let alvo = null;
+  try { alvo = Assist.parse(pergunta, anterior); } catch { alvo = null; }
+  const ext = { user: sessao.usuario, history: permitido("Indicadores") ? extras.indicadores : null };
+  if (alvo?.topic === "audit") ext.audit = permitido("Auditoria") ? await baixarSecao("auditoria") : null;
+  if (alvo && ["my_work", "team_work"].includes(alvo.topic) && permitido("Planejamento")) { try { ext.work = await lerEspelho("planejamento"); } catch { ext.work = null; } }
+  return Assist.preparar(base, ext);
+}
+function desenharAssistente() {
+  if (!conversa) conversa = { id: reqId(), title: "Nova conversa", turns: [] };
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Assistente Inteligente", "Perguntas em português sobre a base publicada • somente leitura, sem IA externa", `<div class="linha"><button class="btn" id="as-nova">Nova conversa</button><button class="btn" id="as-hist">${ico("history")}Conversas</button></div>`)}
+    <div class="superficie catalogo">${Assist.CATALOGO.map(([t, d, p]) => `<button class="cat" data-p="${esc(p)}"><b>${t}</b><span class="mudo">${d}</span></button>`).join("")}</div>
+    <div class="chat" id="as-chat"></div>
+    <form class="superficie linha" id="as-form" style="gap:8px"><input id="as-q" maxlength="350" placeholder="Pergunte do seu jeito, ex.: quantos reprovados tem na instrumentação?" style="flex:1" autocomplete="off"><button class="btn primario">${ico("send")}Perguntar</button></form>
+    <div class="linha" style="flex-wrap:wrap;gap:6px">${Assist.EXEMPLOS.slice(0, 8).map((e) => `<button class="chip-ex" data-p="${esc(e)}">${esc(e)}</button>`).join("")}</div></div>`;
+  const chat = $("as-chat");
+  const renderTurno = (t, idx) => {
+    const a = t.answer;
+    const ins = (a.insights || []).map(([nivel, tit, det]) => `<div class="insight ${nivel}"><b>${esc(tit)}:</b> ${esc(det)}</div>`).join("");
+    const met = (a.metrics || []).length ? `<div class="metricas">${a.metrics.map(([n, v]) => `<div class="metrica"><span class="mudo">${esc(n)}</span><b>${esc(typeof v === "number" ? fmt(v) : v)}</b></div>`).join("")}</div>` : "";
+    const maxB = Math.max(1, ...(a.bars || []).map((b) => (b.length === 3 ? b[2] : b[1]) || 0));
+    const bars = (a.bars || []).length ? `<div class="barras-as">${a.bars.slice(0, 12).map((b) => { const v = b[1] || 0, tot = b.length === 3 ? b[2] : maxB; return `<div class="ba"><span>${esc(b[0])}</span><div class="trilho"><div style="width:${100 * v / Math.max(1, tot)}%;background:${COR.amber}"></div></div><b>${fmt(v)}${b.length === 3 ? " • " + pct(v, tot) : ""}</b></div>`; }).join("")}</div>` : "";
+    const acts = (a.actions || []).map(([l, p]) => `<button class="chip-ex" data-p="${esc(p)}">${esc(l)}</button>`).join("");
+    return `<div class="turno"><div class="pergunta">${esc(t.question)}<span class="mudo"> • ${esc(t.time)}</span></div>
+      <div class="resposta${a.unavailable ? " indisp" : ""}"><div class="r-texto">${esc(a.text)}</div>${ins}${met}${bars}
+      ${a.rows.length ? `<div class="linha"><span class="mudo">${fmt(a.rows.length)} linha(s)</span><span class="esp"></span><button class="btn" data-ver="${idx}">Ver tabela</button>${podeExportar() ? `<button class="btn" data-exp-as="${idx}">${ico("export")}Exportar</button>` : ""}</div>` : ""}
+      ${a.advice ? `<div class="mudo">${esc(a.advice)}</div>` : ""}${acts ? `<div class="linha" style="flex-wrap:wrap;gap:6px">${acts}</div>` : ""}
+      <div class="mudo pequeno">Fonte: ${esc(a.source)}</div><div id="as-tab-${idx}"></div></div></div>`;
+  };
+  const render = () => {
+    chat.innerHTML = conversa.turns.length ? conversa.turns.map(renderTurno).join("") : `<div class="superficie mudo">Olá, ${esc(sessao.usuario)}! Escolha uma análise acima ou pergunte do seu jeito. As respostas usam a base publicada em ${quandoLocal(pub.criada_em)}.</div>`;
+    chat.querySelectorAll("[data-ver]").forEach((b) => (b.onclick = () => {
+      const k = Number(b.dataset.ver), a = conversa.turns[k].answer, alvo = $("as-tab-" + k);
+      if (alvo.innerHTML) { alvo.innerHTML = ""; return; }
+      alvo.innerHTML = `<div class="tabela-caixa" style="max-height:360px"><table><thead><tr>${a.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${a.rows.slice(0, 500).map((r) => `<tr>${r.map((v) => `<td>${esc(v ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${a.rows.length > 500 ? '<div class="mudo">Mostrando 500 linhas; exporte para ver todas.</div>' : ""}`;
+    }));
+    chat.querySelectorAll("[data-exp-as]").forEach((b) => (b.onclick = () => { const a = conversa.turns[Number(b.dataset.expAs)].answer; exportarCSV("Assistente", a.headers, a.rows, (r) => r.map((v) => v ?? "")); }));
+    chat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
+    chat.scrollTop = chat.scrollHeight;
+  };
+  const perguntar = async (texto) => {
+    texto = String(texto || "").trim();
+    if (!texto) return;
+    if (/ $/.test(texto) || texto === "Dossiê TAG") { $("as-q").value = texto.trim() + " "; $("as-q").focus(); return; }
+    // Contexto = consulta válida da última pergunta (chat_history.context do app).
+    const ultimo = conversa.turns.length ? conversa.turns[conversa.turns.length - 1].answer : null;
+    const prev = ultimo && ultimo.request && !ultimo.unavailable ? ultimo.request : null;
+    carregando("Consultando a base…");
+    try {
+      const md = await modeloAssistente(texto, prev);
+      const a = Assist.responder(md, texto, prev);
+      conversa.turns.push({ question: texto, time: new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }), answer: a });
+      conversa.turns = conversa.turns.slice(-20);
+      if (conversa.title === "Nova conversa") conversa.title = texto.slice(0, 70);
+      guardarConversa({ ...conversa, turns: conversa.turns.map((t) => ({ ...t, answer: { ...t.answer, rows: t.answer.rows.slice(0, 300) } })) });
+    } catch (e) { aviso("Falha ao consultar: " + e.message); }
+    finally { carregando(""); }
+    $("as-q").value = "";
+    render();
+  };
+  $("as-form").onsubmit = (e) => { e.preventDefault(); perguntar($("as-q").value); };
+  $("conteudo").querySelectorAll(".catalogo [data-p], .chip-ex[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
+  $("as-nova").onclick = () => { conversa = { id: reqId(), title: "Nova conversa", turns: [] }; render(); };
+  $("as-hist").onclick = () => {
+    const lista = conversas();
+    chat.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:6px"><div class="linha"><h3 class="sec">Conversas salvas neste aparelho</h3><span class="esp"></span>${lista.length ? '<button class="btn" id="as-limpar">Apagar todas</button>' : ""}</div>
+      ${lista.map((c, k) => `<button class="evento" data-c="${k}"><b>${esc(c.title)}</b><span class="mudo"> • ${c.turns.length} pergunta(s) • ${new Date(c.updated).toLocaleString("pt-BR")}</span></button>`).join("") || '<div class="mudo">Nenhuma conversa salva.</div>'}</div>`;
+    chat.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => { conversa = lista[Number(b.dataset.c)]; render(); }));
+    if ($("as-limpar")) $("as-limpar").onclick = () => { if (confirm("Apagar todas as conversas salvas neste aparelho?")) { localStorage.removeItem(CHAVE_CONVERSAS()); conversa = { id: reqId(), title: "Nova conversa", turns: [] }; render(); } };
+  };
+  render();
+  $("as-q").focus();
+}
+
+// ---------------- Automações (fila e agendamentos do servidor) ----------------
+async function desenharAutomacoes() {
+  carregando("Carregando automações…");
+  let a = null;
+  try { await lerNotebook(); a = await lerEspelho("automacoes"); } catch (e) { aviso(e.message); } finally { carregando(""); }
+  if (atual !== "Automações") return;
+  if (!a) { $("conteudo").innerHTML = semEspelho("Automações", "Rotinas agendadas no servidor", "O painel de automações"); ligarConteudo(); return; }
+  const gestor = ["Administrador", "Supervisor"].includes(sessao.papel);
+  const rotinas = Object.keys(a.rotinas || {}).filter((r) => !/e-mail/i.test(r));
+  const mail = a.mail?.config || {};
+  const COR_JOB = { "CONCLUÍDA": COR.green, "ATENÇÃO": COR.gold, FALHA: COR.red, INTERROMPIDA: COR.muted, CANCELADA: COR.muted, BLOQUEADA: COR.red, "NA FILA": COR.gold, EXECUTANDO: COR.blue };
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Automações", "Rotinas agendadas e fila do servidor • quem executa é o servidor do notebook", recarregarBtn)}
+    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${seloNotebook()}<span class="esp"></span><span class="mudo">Cópia de ${quandoLocal(a._em)} • relógio do servidor ${esc(a.clock)}</span></div>
+    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${(a.checks || []).map(([t, s]) => `<span style="color:${s === "OK" ? COR.green : COR.gold}">● ${esc(t)}: ${esc(s)}</span>`).join("")}</div>
+    ${gestor ? "" : '<div class="mudo">Seu perfil permite apenas acompanhar as automações.</div>'}
+    <div class="grade-3">
+      <div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Executar agora</h3>
+        <label>Rotina<select id="au-rotina">${opcoes(rotinas)}</select></label>
+        <div class="mudo" id="au-etapas"></div>
+        <div><button class="btn primario" id="au-exec" ${gestor ? "" : "disabled"}>${ico("zap")}Colocar na fila</button></div></div>
+      <div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Agendamento</h3>
+        <input type="hidden" id="au-id" value="0"><input type="hidden" id="au-rev" value="0">
+        <label>Nome<input id="au-nome" maxlength="80" placeholder="Ex.: Consolidação diária"></label>
+        <label>Rotina<select id="au-prot">${opcoes(rotinas)}</select></label>
+        <div class="linha"><label>Horário<input id="au-hora" type="time" value="07:30"></label><label>Frequência<select id="au-modo">${opcoes(a.modos || [])}</select></label></div>
+        <label class="chk"><input type="checkbox" id="au-ativo" checked> Ativo</label>
+        <div class="linha"><button class="btn primario" id="au-salvar" ${gestor ? "" : "disabled"}>Salvar agendamento</button><button class="btn" id="au-limpar">Novo</button></div></div>
+      <div class="superficie bloco" style="min-height:0;gap:6px"><h3 class="sec">Envio da planilha de controle por e-mail</h3>
+        <div class="mudo">${esc(a.mail?.next || "")}</div>
+        <div>${mail.enabled ? `<b style="color:${COR.green}">Ativo</b>` : `<b style="color:${COR.muted}">Desativado</b>`} • ${esc((mail.times || []).join(", "))} • ${esc(mail.mode || "")}</div>
+        <div class="mudo">Para: ${esc((mail.to || []).join("; ") || "—")}</div>
+        ${mail.error ? `<div style="color:${COR.red}">${esc(mail.error)}</div>` : ""}
+        <div class="linha"><button class="btn" id="au-mail" ${gestor ? "" : "disabled"}>Configurar envio</button><button class="btn" id="au-teste" ${gestor ? "" : "disabled"}>Enviar e-mail de teste</button></div></div>
+    </div>
+    <div id="au-form-mail"></div>
+    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Agendamentos</h3><div class="tabela-caixa"><table><thead><tr><th>Nome</th><th>Rotina</th><th>Horário</th><th>Frequência</th><th>Situação</th><th>Responsável</th><th></th></tr></thead><tbody>
+      ${(a.plans || []).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.routine)}</td><td>${esc(p.hhmm)}</td><td>${esc(p.mode)}</td><td>${p.enabled ? "Ativo" : "Pausado"}</td><td>${esc(p.owner)}</td><td>${gestor ? `<button class="btn" data-plano="${p.id}">Editar</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="7" class="mudo">Nenhum agendamento.</td></tr>'}</tbody></table></div></div>
+    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Execuções (últimas 150)</h3><div class="tabela-caixa" style="max-height:420px"><table><thead><tr><th>Nº</th><th>Rotina</th><th>Origem</th><th>Situação</th><th>Na fila</th><th>Fim</th><th>Responsável</th><th></th></tr></thead><tbody>
+      ${(a.jobs || []).map((j) => `<tr data-job="${j.id}" class="clic"><td>${j.id}</td><td>${esc(j.routine)}</td><td>${esc(j.trigger)}</td><td style="color:${COR_JOB[j.status] || "inherit"}">${esc(j.status)}</td><td>${esc(j.queued)}</td><td>${esc(j.finished || "")}</td><td>${esc(j.owner)}</td><td>${gestor && j.status === "NA FILA" ? `<button class="btn" data-cancelar="${j.id}">Cancelar</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="8" class="mudo">Sem execuções.</td></tr>'}</tbody></table></div>
+      <pre class="detalhe" id="au-det">Clique numa execução para ver as etapas e o registro.</pre></div></div>`;
+  ligarConteudo();
+  const etapas = () => ($("au-etapas").textContent = "Etapas: " + (a.rotinas[$("au-rotina").value] || []).join(" → "));
+  $("au-rotina").onchange = etapas; etapas();
+  const recarrega = () => desenharAutomacoes();
+  $("au-exec").onclick = () => { const r = $("au-rotina").value; if (confirm(`Colocar "${r}" na fila do servidor agora?`)) pedir("auto_executar", { routine: r, request: reqId() }, "Executar: " + r, recarrega); };
+  $("au-limpar").onclick = () => { $("au-id").value = 0; $("au-rev").value = 0; $("au-nome").value = ""; $("au-ativo").checked = true; };
+  $("conteudo").querySelectorAll("[data-plano]").forEach((b) => (b.onclick = () => {
+    const p = a.plans.find((x) => x.id === Number(b.dataset.plano));
+    $("au-id").value = p.id; $("au-rev").value = p.revision; $("au-nome").value = p.name; $("au-prot").value = p.routine; $("au-hora").value = p.hhmm; $("au-modo").value = p.mode; $("au-ativo").checked = !!p.enabled;
+  }));
+  $("au-salvar").onclick = () => {
+    const body = { id: Number($("au-id").value), revision: Number($("au-rev").value), name: $("au-nome").value.trim(), routine: $("au-prot").value, hhmm: $("au-hora").value, mode: $("au-modo").value, enabled: $("au-ativo").checked };
+    if (!body.name) { aviso("Informe o nome do agendamento."); return; }
+    pedir("auto_plano", body, "Salvar agendamento: " + body.name, recarrega);
+  };
+  $("conteudo").querySelectorAll("[data-cancelar]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); if (confirm("Cancelar esta execução antes de começar?")) pedir("auto_cancelar", { id: Number(b.dataset.cancelar) }, "Cancelar execução nº " + b.dataset.cancelar, recarrega); }));
+  $("conteudo").querySelectorAll("[data-job]").forEach((tr) => (tr.onclick = () => {
+    const j = a.jobs.find((x) => x.id === Number(tr.dataset.job));
+    $("au-det").textContent = `Execução nº ${j.id} • ${j.routine} • ${j.status}\n${j.detail || ""}\n\nEtapas:\n` + (j.steps || []).map((s) => `• ${s.name}: ${s.status} ${s.detail ? "— " + s.detail : ""}`).join("\n") + "\n\nRegistro:\n" + (j.log || []).join("\n");
+  }));
+  $("au-teste").onclick = () => { if (confirm("Enviar um e-mail de teste com a configuração salva?")) pedir("auto_teste", { request: reqId() }, "E-mail de teste", recarrega); };
+  $("au-mail").onclick = () => {
+    $("au-form-mail").innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Configurar envio por e-mail</h3>
+      <label class="chk"><input type="checkbox" id="m-ativo" ${mail.enabled ? "checked" : ""}> Envio automático ativo</label>
+      <div class="form-grade">
+        <label style="grid-column:span 2">Para<input id="m-to" value="${esc((mail.to || []).join("; "))}"></label>
+        <label>Cópia<input id="m-cc" value="${esc((mail.cc || []).join("; "))}"></label>
+        <label style="grid-column:span 2">Alertas de falha<input id="m-alert" value="${esc((mail.alert || []).join("; "))}"></label>
+        <label>Horários (até 6)<input id="m-times" value="${esc((mail.times || []).join(", "))}"></label>
+        <label>Frequência<select id="m-mode">${opcoes(["Todos os dias", "Segunda a sexta"], mail.mode)}</select></label>
+        <label style="grid-column:span 2">Se a base estiver desatualizada<select id="m-stale">${opcoes(["Enviar com aviso no e-mail", "Não enviar; somente alertar o responsável"], mail.on_stale)}</select></label>
+      </div>
+      <label>Assunto<input id="m-subject" maxlength="200" value="${esc(mail.subject || "")}"></label>
+      <label>Texto<textarea id="m-body" rows="5" maxlength="6000">${esc(mail.body || "")}</textarea></label>
+      <div class="mudo">Campos automáticos: {data}, {hora}, {situacao}, {documentos}, {aprovados}</div>
+      <label class="chk"><input type="checkbox" id="m-summary" ${mail.summary !== false ? "checked" : ""}> Incluir resumo no corpo</label>
+      <label>Planilha de controle (caminho no notebook)<input id="m-wb" value="${esc(mail.workbook || "")}"></label>
+      <div class="linha"><button class="btn primario" id="m-salvar">Salvar configuração</button><button class="btn" id="m-fechar">Fechar</button></div></div>`;
+    $("m-fechar").onclick = () => ($("au-form-mail").innerHTML = "");
+    $("m-salvar").onclick = () => {
+      const settings = { enabled: $("m-ativo").checked, to: $("m-to").value, cc: $("m-cc").value, alert: $("m-alert").value, subject: $("m-subject").value, body: $("m-body").value,
+        summary: $("m-summary").checked, times: $("m-times").value, mode: $("m-mode").value, on_stale: $("m-stale").value, workbook: $("m-wb").value };
+      pedir("auto_email", { settings }, "Salvar envio por e-mail", recarrega);
+    };
+  };
+}
+
+// ---------------- Backups (somente Administrador) ----------------
+async function desenharBackups() {
+  carregando("Carregando backups…");
+  let b = null;
+  try { await lerNotebook(); b = await lerEspelho("backups"); } catch (e) { aviso(e.message); } finally { carregando(""); }
+  if (atual !== "Backups") return;
+  const lista = b?.lista || [];
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Backups", "Cópias verificadas dos bancos do servidor (consolidado, emissões, indicadores, automações, planejamento, assistente)", recarregarBtn)}
+    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${seloNotebook()}<span class="esp"></span><span class="mudo">${b ? "Lista de " + quandoLocal(b._em) : "Lista ainda não enviada pelo notebook"}</span></div>
+    <div class="superficie linha" style="gap:8px;flex-wrap:wrap"><button class="btn primario" id="bk-criar">${ico("backup")}Criar backup agora</button>
+      <button class="btn" id="bk-verif" disabled>${ico("check")}Verificar selecionado</button>
+      <button class="btn" disabled title="Bloqueado no servidor real (modo consulta), igual ao app instalado.">Restaurar selecionado</button>
+      <span class="mudo">A restauração é bloqueada no servidor real, como no app: peça ao responsável técnico no notebook.</span></div>
+    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Publicações na nuvem</h3><div class="mudo">A nuvem guarda as 10 últimas publicações da base; a mais recente é ${esc(pub.pasta)} (${quandoLocal(pub.criada_em)}).</div></div>
+    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Backups operacionais do notebook</h3>
+      <div class="tabela-caixa"><table><thead><tr><th>Backup</th><th>Criado em</th><th>Por</th><th>Arquivos</th><th>Tamanho</th></tr></thead><tbody>
+      ${lista.map((x, k) => `<tr class="clic" data-bk="${k}"><td>${esc(x.name)}</td><td>${quandoLocal(x.created)}</td><td>${esc(x.actor)}</td><td>${x.count}</td><td>${(x.size / 1048576).toFixed(1).replace(".", ",")} MB</td></tr>`).join("") || '<tr><td colspan="5" class="mudo">Nenhum backup operacional.</td></tr>'}</tbody></table></div></div></div>`;
+  ligarConteudo();
+  let sel = null;
+  $("conteudo").querySelectorAll("[data-bk]").forEach((tr) => (tr.onclick = () => {
+    $("conteudo").querySelectorAll("[data-bk]").forEach((x) => x.classList.toggle("sel", x === tr));
+    sel = lista[Number(tr.dataset.bk)]; $("bk-verif").disabled = false;
+  }));
+  $("bk-criar").onclick = () => { if (confirm("Criar um backup verificado dos bancos do servidor agora?")) pedir("backup_criar", {}, "Criar backup", desenharBackups); };
+  $("bk-verif").onclick = () => sel && pedir("backup_verificar", { name: sel.name }, "Verificar " + sel.name);
+}
+
+// ---------------- Configurações ----------------
+const PAPEIS = ["Administrador", "Supervisor", "Operador", "Visualizador"];
+const CONCEDIVEIS = ["Visão geral", "Consolidação", "Pendências", "Envio SIGEM", "Emissões", "Central de consulta", "Rastreabilidade", "Histórico", "Exportações", "Planejamento", "Indicadores", "Auditoria", "Assistente Inteligente", "Automações"];
+async function funcaoUsuarios(corpo) {
+  const token = await tokenValido();
+  let r;
+  try { r = await fetch(CONFIG.url + "/functions/v1/usuarios", { method: "POST", headers: { apikey: CONFIG.chavePublica, Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(corpo) }); }
+  catch { throw new Error("Função de usuários indisponível. Confira se ela foi publicada no Supabase."); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.erro || "Função de usuários indisponível (HTTP " + r.status + ").");
+  return d;
+}
+function desenharConfiguracoes() {
+  const admin = souAdmin();
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${admin ? secao("Configurações", "Conta, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha e pedidos ao notebook")}
+    ${abas(["Minha conta", ...(admin ? ["Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"], "Minha conta")}
+    <div id="cf-corpo"></div></div>`;
+  ligarConteudo();
+  const corpo = $("cf-corpo");
+  const telas = {
+    "Minha conta": () => {
+      corpo.innerHTML = `<div class="grade-3"><div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Trocar minha senha</h3>
+        <div class="mudo">Conta ${esc(sessao.usuario)} • ${esc(sessao.papel)}. A senha nova vale para o site e para o app GRD Nuvem.</div>
+        <label>Senha atual<input id="cf-atual" type="password" autocomplete="current-password"></label>
+        <label>Senha nova (8 a 128 caracteres)<input id="cf-nova" type="password" autocomplete="new-password"></label>
+        <label>Confirme a senha nova<input id="cf-conf" type="password" autocomplete="new-password"></label>
+        <div><button class="btn primario" id="cf-trocar">Trocar senha</button></div></div>
+        <div class="superficie bloco" style="min-height:0;gap:6px"><h3 class="sec">Situação</h3>${seloNotebook()}
+          <div class="mudo">Base publicada em ${quandoLocal(pub.criada_em)}.</div>
+          <div class="mudo">Áreas em manutenção: ${Object.keys(manutencao).length ? esc(Object.keys(manutencao).join(", ")) : "nenhuma"}.</div></div></div>`;
+      $("cf-trocar").onclick = async () => {
+        const atualS = $("cf-atual").value, nova = $("cf-nova").value;
+        if (nova.length < 8 || nova.length > 128 || !nova.trim()) { aviso("A senha nova precisa ter de 8 a 128 caracteres."); return; }
+        if (nova !== $("cf-conf").value) { aviso("A confirmação não confere."); return; }
+        if (nova === atualS) { aviso("A senha nova precisa ser diferente da atual."); return; }
+        $("cf-trocar").disabled = true;
+        try {
+          try { await http("POST", "/auth/v1/token?grant_type=password", { corpo: { email: `${sessao.usuario}@${CONFIG.dominio}`, password: atualS } }); }
+          catch { throw new Error("Senha atual incorreta."); }
+          await api("PUT", "/auth/v1/user", { password: nova });
+          ["cf-atual", "cf-nova", "cf-conf"].forEach((id) => ($(id).value = ""));
+          aviso("✓ Senha trocada.");
+        } catch (e) { aviso(e.detalhe || e.message); }
+        finally { $("cf-trocar").disabled = false; }
+      };
+    },
+    "Usuários": async () => {
+      corpo.innerHTML = `<div class="superficie mudo">Carregando usuários…</div>`;
+      let lista;
+      try { lista = (await funcaoUsuarios({ acao: "listar" })).usuarios; } catch (e) { corpo.innerHTML = `<div class="superficie">${esc(e.message)}</div>`; return; }
+      const caixasAreas = (sel) => `<div class="areas-caixas">${CONCEDIVEIS.map((a) => `<label class="chk"><input type="checkbox" data-area="${esc(a)}" ${sel && sel.includes(a) ? "checked" : ""}> ${a}</label>`).join("")}</div>`;
+      corpo.innerHTML = `<div class="superficie bloco" style="min-height:0"><div class="linha"><h3 class="sec">Contas da nuvem</h3><span class="esp"></span><button class="btn primario" id="us-novo">Nova conta</button></div>
+        <div class="tabela-caixa"><table><thead><tr><th>Usuário</th><th>Perfil</th><th>Áreas</th><th>Situação</th><th>Último acesso</th><th></th></tr></thead><tbody>
+        ${lista.map((u, k) => `<tr><td>${esc(u.usuario)}</td><td>${esc(u.papel)}</td><td>${u.papel === "Administrador" ? "Todas" : u.areas ? esc(u.areas.join(", ") || "nenhuma") : "Padrão do perfil"}</td><td style="color:${u.ativo ? COR.green : COR.red}">${u.ativo ? "Ativa" : "Desativada"}</td><td>${quandoLocal(u.ultimo_acesso)}</td><td><button class="btn" data-us="${k}">Editar</button></td></tr>`).join("")}</tbody></table></div>
+        <div class="mudo">As permissões das ações executadas no notebook seguem a conta do servidor com o mesmo nome (como no app).</div></div><div id="us-form"></div>`;
+      const form = (u) => {
+        const novo = !u;
+        $("us-form").innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">${novo ? "Nova conta" : "Editar " + esc(u.usuario)}</h3>
+          <div class="form-grade">${novo ? `<label>Usuário<input id="us-nome" maxlength="32" placeholder="nome.sobrenome"></label><label>Senha inicial<input id="us-senha" type="password" autocomplete="new-password"></label>` : ""}
+            <label>Perfil<select id="us-papel">${opcoes(PAPEIS, u?.papel || "Operador")}</select></label>
+            ${novo ? "" : `<label class="chk"><input type="checkbox" id="us-ativo" ${u.ativo ? "checked" : ""}> Conta ativa</label>`}</div>
+          <label class="chk"><input type="checkbox" id="us-padrao" ${!u || !u.areas ? "checked" : ""}> Usar as áreas padrão do perfil</label>
+          <div id="us-areas" ${!u || !u.areas ? "hidden" : ""}>${caixasAreas(u?.areas)}</div>
+          <div class="linha"><button class="btn primario" id="us-salvar">Salvar</button>${novo ? "" : `<button class="btn" id="us-reset">Redefinir senha</button>`}<button class="btn" id="us-fechar">Fechar</button></div></div>`;
+        $("us-padrao").onchange = () => ($("us-areas").hidden = $("us-padrao").checked);
+        $("us-fechar").onclick = () => ($("us-form").innerHTML = "");
+        const areasSel = () => ($("us-padrao").checked ? null : [...$("us-areas").querySelectorAll("input:checked")].map((c) => c.dataset.area));
+        $("us-salvar").onclick = async () => {
+          try {
+            if (novo) await funcaoUsuarios({ acao: "criar", usuario: $("us-nome").value, senha: $("us-senha").value, papel: $("us-papel").value, areas: areasSel() });
+            else await funcaoUsuarios({ acao: "atualizar", id: u.id, papel: $("us-papel").value, ativo: $("us-ativo").checked, areas: areasSel() });
+            aviso("✓ Conta salva."); telas["Usuários"]();
+          } catch (e) { aviso(e.message); }
+        };
+        if ($("us-reset")) $("us-reset").onclick = async () => {
+          const s = prompt(`Nova senha para ${u.usuario} (8 a 128 caracteres). Informe-a pessoalmente ao usuário:`);
+          if (!s) return;
+          try { await funcaoUsuarios({ acao: "senha", id: u.id, senha: s }); aviso("✓ Senha redefinida."); } catch (e) { aviso(e.message); }
+        };
+      };
+      $("us-novo").onclick = () => form(null);
+      corpo.querySelectorAll("[data-us]").forEach((b) => (b.onclick = () => form(lista[Number(b.dataset.us)])));
+    },
+    "Manutenção": async () => {
+      await lerManutencao(); montarNav();
+      const todas = [...CONCEDIVEIS, "Backups", "Configurações"].filter((a) => a !== "Configurações");
+      corpo.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Bloquear áreas para manutenção</h3>
+        <div class="mudo">Área em manutenção fica apagada para os outros usuários, com o motivo escrito abaixo; pedidos dessa área ao notebook são recusados. Você, Administrador, continua entrando para conferir o ajuste.</div>
+        <label>Motivo exibido aos usuários (opcional)<input id="mn-motivo" maxlength="200" placeholder="Ex.: ajuste nos filtros, volta às 14h"></label>
+        <div class="manut-grade">${todas.map((a) => { const m = manutencao[a]; return `<div class="manut-item${m ? " on" : ""}"><span>${ico(AREAS[a])} <b>${a}</b>${m ? `<br><span class="mudo">desde ${quandoLocal(m.desde)} por ${esc(m.por)}${m.motivo ? " • " + esc(m.motivo) : ""}</span>` : ""}</span>
+          <button class="btn${m ? " primario" : ""}" data-mn="${esc(a)}">${m ? "🔓 Liberar" : "🔧 Bloquear"}</button></div>`; }).join("")}</div>
+        <div class="linha"><button class="btn" id="mn-tudo">Liberar todas</button></div></div>`;
+      corpo.querySelectorAll("[data-mn]").forEach((b) => (b.onclick = async () => {
+        const a = b.dataset.mn;
+        b.disabled = true;
+        try {
+          if (manutencao[a]) await api("DELETE", `/rest/v1/manutencao?area=eq.${encodeURIComponent(a)}`);
+          else await api("POST", "/rest/v1/manutencao", { area: a, motivo: $("mn-motivo").value.trim(), por: sessao.usuario }, "return=minimal");
+          aviso(manutencao[a] ? `✓ ${a} liberada.` : `✓ ${a} em manutenção.`);
+        } catch (e) { aviso("Não foi possível alterar: " + (e.detalhe || e.message) + (e.status === 404 ? " (rode o SQL da fase 4)" : "")); }
+        telas["Manutenção"]();
+      }));
+      $("mn-tudo").onclick = async () => {
+        if (!Object.keys(manutencao).length || !confirm("Liberar todas as áreas em manutenção?")) return;
+        try { await api("DELETE", "/rest/v1/manutencao?area=not.is.null"); aviso("✓ Todas as áreas liberadas."); } catch (e) { aviso(e.detalhe || e.message); }
+        telas["Manutenção"]();
+      };
+    },
+    "Registro": async () => {
+      corpo.innerHTML = `<div class="superficie mudo">Carregando…</div>`;
+      try {
+        const [reg, peds] = await Promise.all([api("GET", "/rest/v1/registro_admin?select=*&order=id.desc&limit=200"), api("GET", "/rest/v1/pedidos?select=id,criado_em,usuario,tipo,estado,mensagem&order=id.desc&limit=200")]);
+        corpo.innerHTML = `<div class="grade-3" style="grid-template-columns:1fr 1fr"><div class="superficie bloco" style="min-height:0"><h3 class="sec">Administração de usuários</h3><div class="tabela-caixa" style="max-height:480px"><table><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th></tr></thead><tbody>
+          ${reg.map((r) => `<tr><td>${quandoLocal(r.em)}</td><td>${esc(r.ator)}</td><td>${esc(r.acao)}</td></tr>`).join("") || '<tr><td colspan="3" class="mudo">Sem registros.</td></tr>'}</tbody></table></div></div>
+          <div class="superficie bloco" style="min-height:0"><h3 class="sec">Pedidos de todos os usuários</h3><div class="tabela-caixa" style="max-height:480px"><table><thead><tr><th>Nº</th><th>Quando</th><th>Quem</th><th>Pedido</th><th>Situação</th></tr></thead><tbody>
+          ${peds.map((p) => `<tr title="${esc(p.mensagem)}"><td>${p.id}</td><td>${quandoLocal(p.criado_em)}</td><td>${esc(p.usuario)}</td><td>${esc(p.tipo)}</td><td style="color:${ESTADO_PEDIDO[p.estado]}">${esc(p.estado)}</td></tr>`).join("") || '<tr><td colspan="5" class="mudo">Sem pedidos.</td></tr>'}</tbody></table></div></div></div>`;
+      } catch (e) { corpo.innerHTML = `<div class="superficie">${esc(e.detalhe || e.message)}</div>`; }
+    },
+    "Meus pedidos": async () => {
+      corpo.innerHTML = `<div class="superficie mudo">Carregando…</div>`;
+      try {
+        const peds = await api("GET", `/rest/v1/pedidos?select=*&usuario=eq.${encodeURIComponent(sessao.usuario)}&order=id.desc&limit=100`);
+        corpo.innerHTML = `<div class="superficie bloco" style="min-height:0"><div class="linha"><h3 class="sec">Meus pedidos ao notebook</h3><span class="esp"></span>${seloNotebook()}</div><div class="tabela-caixa"><table><thead><tr><th>Nº</th><th>Enviado</th><th>Pedido</th><th>Situação</th><th>Resultado</th><th>Concluído</th></tr></thead><tbody>
+          ${peds.map((p) => `<tr><td>${p.id}</td><td>${quandoLocal(p.criado_em)}</td><td>${esc(p.tipo)}</td><td style="color:${ESTADO_PEDIDO[p.estado]}">${esc(p.estado)}</td><td>${esc(p.mensagem)}</td><td>${quandoLocal(p.concluido_em)}</td></tr>`).join("") || '<tr><td colspan="6" class="mudo">Nenhum pedido.</td></tr>'}</tbody></table></div></div>`;
+      } catch (e) { corpo.innerHTML = `<div class="superficie">${esc(e.detalhe || e.message)}</div>`; }
+    },
+  };
+  $("conteudo").querySelectorAll(".aba-btn").forEach((b) => (b.onclick = () => {
+    $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); telas[b.dataset.aba]();
+  }));
+  telas["Minha conta"]();
+}
+
 function ligarConteudo() {
   const c = $("conteudo");
   c.querySelectorAll("[data-ir]").forEach((el) => (el.onclick = () => {
@@ -1093,6 +1672,8 @@ async function carregar() {
   try {
     carregando("Baixando a base da nuvem…");
     await baixarBase();
+    await Promise.all([lerManutencao(), lerNotebook()]);
+    manutLida = Date.now();
     mostrarApp();
   } catch (e) {
     if (sessao) mostrarLogin(e.message);
@@ -1124,6 +1705,7 @@ $("sair").onclick = () => { $("menu-conta").hidden = true; sair(); };
 $("recarregar").onclick = () => { $("menu-conta").hidden = true; carregar(); };
 $("btn-tutorial").onclick = () => iniciarTutorial(irPara);
 $("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; iniciarTutorial(irPara); };
+$("menu-minha-conta").onclick = () => { $("menu-conta").hidden = true; irPara("Minha conta"); };
 $("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; };
 document.addEventListener("click", (e) => { if (!$("menu-conta").contains(e.target)) $("menu-conta").hidden = true; });
 $("nav-recolher").onclick = () => $("lateral").classList.toggle("recolhida");
