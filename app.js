@@ -1110,7 +1110,7 @@ const notebookOnline = () => !!notebook && Date.now() - Date.parse(notebook.vist
 function seloNotebook() {
   if (!notebook) return `<span class="selo-nb off" title="A ponte do notebook ainda não enviou sinal.">● Notebook: sem sinal</span>`;
   const seg = Math.max(0, Math.round((Date.now() - Date.parse(notebook.visto_em)) / 1000));
-  return notebookOnline() ? `<span class="selo-nb on" title="Pedidos começam a ser executados em poucos segundos.">● Notebook ligado • visto há ${seg < 60 ? seg + " s" : Math.round(seg / 60) + " min"}</span>`
+  return notebookOnline() ? `<span class="selo-nb on" title="Pedidos começam a ser executados em poucos segundos.">● Notebook ligado • visto há ${seg < 60 ? seg + " s" : Math.round(seg / 60) + " min"}${notebook.consolidando ? " • consolidando agora (pedidos de consolidação aguardam terminar)" : ""}</span>`
     : `<span class="selo-nb off" title="Pedidos ficam na fila por até 2 horas e são executados quando o notebook ligar.">● Notebook desligado • visto ${quandoLocal(notebook.visto_em)}</span>`;
 }
 async function lerEspelho(chave) {
