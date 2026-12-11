@@ -94,7 +94,8 @@ async function sair() {
   const s = sessao;
   sessao = null; base = null; pub = null;
   esquecerSessao();
-  if (s) { try { await http("POST", "/auth/v1/logout", { corpo: {}, token: s.access }); } catch { /* sem efeito */ } }
+  // Conta fora do aparelho: as notificações dela param de chegar aqui (voltam no próximo login).
+  if (s) { await esquecerPushDoAparelho(s.access); try { await http("POST", "/auth/v1/logout", { corpo: {}, token: s.access }); } catch { /* sem efeito */ } }
   mostrarLogin();
 }
 
@@ -275,7 +276,7 @@ function irPara(area, opcoes = {}) {
   // Confere a manutenção de novo (no máximo a cada minuto) sem atrasar a navegação.
   if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início"); } }); }
   // "Minha conta" (senha e pedidos) é de todo usuário; a área Configurações completa é do Administrador.
-  if (area === "Minha conta") { if (disponivel("Configurações")) area = "Configurações"; else { atual = area; $("trilha").textContent = "CENTRO DE CONTROLE  /  MINHA CONTA"; montarNav(); desenharConfiguracoes(); return; } }
+  if (area === "Minha conta") { if (disponivel("Configurações")) area = "Configurações"; else { atual = area; $("trilha").textContent = "CENTRO DE CONTROLE  /  MINHA CONTA"; montarNav(); desenharConfiguracoes(opcoes); return; } }
   if (area !== "Início" && !disponivel(area)) { aviso(motivo(area).replace(/\.?$/, ".")); return; }
   atual = area;
   $("trilha").textContent = "CENTRO DE CONTROLE  /  " + area.toUpperCase();
@@ -375,6 +376,8 @@ function mostrarApp() {
   desenharCircuito();
   irPara(atual);
   iniciarAlertas();
+  conferirNotificacoes();
+  abrirDestinoNotif();
   setTimeout(() => iniciarTutorial(irPara, { automatico: true }), 400);
 }
 
@@ -1191,6 +1194,156 @@ function iniciarAlertas() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) verificarAlertas(); });
 }
 
+// ---------------- Notificações no app (Web Push) ----------------
+// O aparelho se inscreve no serviço de push do próprio navegador; quem envia é a ponte do notebook,
+// com o conteúdo cifrado para este aparelho. Cada aparelho escolhe o que recebe.
+const TIPOS_NOTIF = [
+  ["pedidos", "Meus pedidos ao notebook", "Consolidação e backups concluídos; qualquer pedido recusado, com falha ou expirado.", () => true],
+  ["planejamento", "Planejamento", "Atividade para você, atualizações, comentários e menções.", () => disponivel("Planejamento")],
+  ["automacoes", "Automações", "Execução que você colocou na fila terminou (agendadas: só quando não terminam bem).", () => disponivel("Automações")],
+  ["base", "Base nova publicada", "A cada publicação de dados novos (pode ser várias vezes por dia).", () => true],
+  ["alertas", "Alertas do sistema", "Problema novo na central de alertas.", () => souAdmin()],
+];
+const PADRAO_NOTIF = ["pedidos", "planejamento", "automacoes", "alertas"];
+const chaveNotif = () => "grd-notif:" + sessao.usuario;
+const tiposPermitidos = (lista) => lista.filter((t) => TIPOS_NOTIF.some(([k, , , pode]) => k === t && pode()));
+const pushSuportado = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && !!CONFIG.vapidPublica;
+const ehIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const b64uParaBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+const bytesParaB64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function nomeAparelho() {
+  const ua = navigator.userAgent;
+  const so = ehIOS() ? "iPhone/iPad" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "Mac" : "Outro sistema";
+  const nav = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "navegador";
+  return `${so} • ${nav}${appInstalado() ? " • app instalado" : ""}`;
+}
+// "ready" nunca resolve se o navegador não instalou o sw.js: limite de 10 s para ativar; consulta usa getRegistration.
+const swPronto = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, falhar) => setTimeout(() =>
+  falhar(new Error("O app ainda não terminou de se instalar neste navegador. Recarregue a página e tente de novo.")), 10000))]);
+async function inscricaoPush(criar) {
+  const reg = criar ? await swPronto() : await navigator.serviceWorker.getRegistration();
+  if (!reg) return null;
+  let sub = await reg.pushManager.getSubscription();
+  const chave = b64uParaBytes(CONFIG.vapidPublica);
+  const atualK = sub?.options?.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+  if (sub && atualK && (atualK.length !== chave.length || atualK.some((v, i) => v !== chave[i]))) { await sub.unsubscribe(); sub = null; }
+  if (!sub && criar) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chave });
+  return sub;
+}
+async function registrarPush(sub, tipos) {
+  await api("POST", "/rest/v1/rpc/push_registrar", { p_endpoint: sub.endpoint, p_p256dh: bytesParaB64u(sub.getKey("p256dh")),
+    p_auth: bytesParaB64u(sub.getKey("auth")), p_aparelho: nomeAparelho(), p_tipos: tiposPermitidos(tipos) });
+  localStorage.setItem(chaveNotif(), JSON.stringify(tiposPermitidos(tipos)));
+}
+function tiposGuardados() {
+  try { const t = JSON.parse(localStorage.getItem(chaveNotif()) || "null"); return Array.isArray(t) ? t : null; } catch { return null; }
+}
+async function ativarNotificacoes() {
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error(perm === "denied" ? "As notificações estão bloqueadas para este site no navegador." : "Permissão não concedida.");
+  await registrarPush(await inscricaoPush(true), tiposGuardados() || PADRAO_NOTIF);
+}
+async function desativarNotificacoes() {
+  localStorage.removeItem(chaveNotif());
+  const sub = await inscricaoPush(false);
+  if (sub) { await api("DELETE", `/rest/v1/push_inscricoes?endpoint=eq.${encodeURIComponent(sub.endpoint)}`); await sub.unsubscribe(); }
+}
+// Ao entrar: quem ativou neste aparelho continua recebendo (o navegador pode renovar a inscrição;
+// ao sair da conta o registro na nuvem é apagado e volta aqui no próximo login).
+async function conferirNotificacoes() {
+  const tipos = tiposGuardados();
+  if (!tipos || !pushSuportado() || Notification.permission !== "granted") return;
+  try {
+    const sub = await inscricaoPush(true);
+    const lin = await api("GET", `/rest/v1/push_inscricoes?select=id&endpoint=eq.${encodeURIComponent(sub.endpoint)}`);
+    if (!lin.length) await registrarPush(sub, tipos);
+  } catch { /* sem a tabela na nuvem ou sem internet: confere de novo na próxima entrada */ }
+}
+async function esquecerPushDoAparelho(token) {
+  try {
+    if (!pushSuportado()) return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) await http("DELETE", `/rest/v1/push_inscricoes?endpoint=eq.${encodeURIComponent(sub.endpoint)}`, { token });
+  } catch { /* sem efeito */ }
+}
+// Destino de uma notificação clicada (app fechado: vem na URL; app aberto: mensagem do sw.js).
+let destinoNotif = null;
+try {
+  const q = new URLSearchParams(location.search).get("abrir");
+  if (q) { const d = JSON.parse(q); if (d && typeof d.area === "string") destinoNotif = { area: d.area, opcoes: d.opcoes && typeof d.opcoes === "object" ? d.opcoes : {} }; }
+  if (q !== null) history.replaceState(null, "", location.pathname);
+} catch { /* endereço inválido: abre normalmente */ }
+function abrirDestinoNotif() {
+  if (!destinoNotif || !sessao || $("tela-app").hidden) return;
+  const d = destinoNotif;
+  destinoNotif = null;
+  if (d.area) irPara(d.area, d.opcoes);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const d = e.data || {};
+    if (d.tipo === "abrir" && typeof d.area === "string") { destinoNotif = { area: d.area, opcoes: d.opcoes || {} }; abrirDestinoNotif(); }
+  });
+  navigator.serviceWorker.startMessages?.();
+}
+
+async function desenharCartaoNotif(caixa) {
+  const tit = `<h3 class="sec">Notificações neste aparelho</h3>`;
+  const pintar = (html) => { if (caixa.isConnected) caixa.innerHTML = tit + html; };
+  if (!pushSuportado()) {
+    pintar(`<div class="mudo">${ehIOS() && !appInstalado()
+      ? "No iPhone e no iPad as notificações só funcionam com o app instalado: no Safari, toque em Compartilhar › Adicionar à Tela de Início e abra o GRD pelo ícone."
+      : "Este navegador não recebe notificações de sites. Use o Edge ou o Chrome (computador ou Android)."}</div>`);
+    return;
+  }
+  if (Notification.permission === "denied") {
+    pintar(`<div class="mudo">As notificações estão <b>bloqueadas</b> para este site. Para liberar: clique no cadeado ao lado do endereço (no app instalado, no menu ⋯ › Permissões do app) › Notificações › Permitir. Depois volte aqui.</div>`);
+    return;
+  }
+  pintar(`<div class="mudo">Conferindo…</div>`);
+  let linhas, sub = null;
+  try {
+    [linhas, sub] = await Promise.all([api("GET", "/rest/v1/push_inscricoes?select=id,endpoint,aparelho,tipos,criado_em,confirmado_em&order=id"), inscricaoPush(false)]);
+  } catch (e) {
+    pintar(`<div class="mudo">${e.status === 404 ? "As notificações ainda não foram ligadas na nuvem" + (souAdmin() ? " (falta rodar o SQL da fase 5 no Supabase)." : ". Avise o administrador.") : esc(e.detalhe || e.message)}</div>`);
+    return;
+  }
+  const este = sub && linhas.find((l) => l.endpoint === sub.endpoint);
+  const outros = linhas.filter((l) => l !== este);
+  const listaOutros = outros.length ? `<div class="mudo" style="margin-top:4px">Outros aparelhos com as suas notificações:</div>
+    ${outros.map((l) => `<div class="notif-aparelho"><span>${esc(l.aparelho || "Aparelho")} <span class="mudo">• desde ${quandoLocal(l.criado_em)}</span></span><button class="btn" data-nt-rem="${l.id}">Remover</button></div>`).join("")}` : "";
+  if (!este) {
+    pintar(`<div class="mudo">Receba aqui, mesmo com o app fechado: pedido terminado, avisos do planejamento, automações${souAdmin() ? ", alertas do sistema" : ""} e base nova. Quem envia é o notebook; o conteúdo vai cifrado para este aparelho.</div>
+      <div><button class="btn primario" id="nt-ativar">${ico("check")}Ativar neste aparelho</button></div>${listaOutros}`);
+  } else {
+    const disp = TIPOS_NOTIF.filter(([, , , pode]) => pode());
+    pintar(`<div style="color:${este.confirmado_em ? COR.green : COR.gold}">${este.confirmado_em
+        ? `✓ Ativas neste aparelho (confirmado pelo notebook ${quandoLocal(este.confirmado_em)}).`
+        : "⏳ Aguardando o notebook confirmar: chega uma notificação de teste em até 1 minuto (o notebook precisa estar ligado)."}</div>
+      ${disp.map(([k, nome, desc]) => `<label class="chk" title="${esc(desc)}"><input type="checkbox" data-nt-tipo="${k}" ${este.tipos.includes(k) ? "checked" : ""}><span>${nome}<span class="mudo"> — ${desc}</span></span></label>`).join("")}
+      <div><button class="btn" id="nt-desativar">Desativar neste aparelho</button></div>${listaOutros}`);
+    if (!este.confirmado_em) setTimeout(() => { if (caixa.isConnected) desenharCartaoNotif(caixa); }, 30000);
+  }
+  if (!caixa.isConnected) return;
+  const ocupado = (b, fn) => async () => { b.disabled = true; try { await fn(); } catch (e) { aviso(e.detalhe || e.message); } finally { desenharCartaoNotif(caixa); } };
+  const bA = caixa.querySelector("#nt-ativar"), bD = caixa.querySelector("#nt-desativar");
+  if (bA) bA.onclick = ocupado(bA, async () => { await ativarNotificacoes(); aviso("✓ Notificações ativadas. O notebook manda uma notificação de teste em até 1 minuto."); });
+  if (bD) bD.onclick = ocupado(bD, async () => { await desativarNotificacoes(); aviso("Notificações desativadas neste aparelho."); });
+  caixa.querySelectorAll("[data-nt-rem]").forEach((b) => (b.onclick = ocupado(b, async () => {
+    await api("DELETE", `/rest/v1/push_inscricoes?id=eq.${Number(b.dataset.ntRem)}`);
+    aviso("Aparelho removido das notificações.");
+  })));
+  caixa.querySelectorAll("[data-nt-tipo]").forEach((c) => (c.onchange = async () => {
+    const tipos = [...caixa.querySelectorAll("[data-nt-tipo]:checked")].map((x) => x.dataset.ntTipo);
+    try {
+      await api("PATCH", `/rest/v1/push_inscricoes?id=eq.${Number(este.id)}`, { tipos }, "return=minimal");
+      localStorage.setItem(chaveNotif(), JSON.stringify(tipos));
+      este.tipos = tipos;
+    } catch (e) { aviso(e.detalhe || e.message); c.checked = !c.checked; }
+  }));
+}
+
 const semEspelho = (titulo, sub, oque) => `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie mudo">
   ${oque} ainda não foi enviado pelo notebook. Isso acontece assim que a ponte roda (tarefa "GRD Pedidos Nuvem", sempre de plantão com o notebook ligado).<br><br>${seloNotebook()}</div></div>`;
 
@@ -1575,7 +1728,7 @@ function desenharConfiguracoes(opcoes = {}) {
   const lista = ["Minha conta", ...(admin ? ["Alertas", "Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"];
   const inicial = lista.includes(opcoes.aba) ? opcoes.aba : "Minha conta";
   $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
-    ${admin ? secao("Configurações", "Conta, alertas, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha e pedidos ao notebook")}
+    ${admin ? secao("Configurações", "Conta, notificações, alertas, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha, notificações e pedidos ao notebook")}
     ${abas(lista, inicial)}
     <div id="cf-corpo"></div></div>`;
   ligarConteudo();
@@ -1590,7 +1743,9 @@ function desenharConfiguracoes(opcoes = {}) {
         <div><button class="btn primario" id="cf-trocar">Trocar senha</button></div></div>
         <div class="superficie bloco" style="min-height:0;gap:6px"><h3 class="sec">Situação</h3>${seloNotebook()}
           <div class="mudo">Base publicada em ${quandoLocal(pub.criada_em)}.</div>
-          <div class="mudo">Áreas em manutenção: ${Object.keys(manutencao).length ? esc(Object.keys(manutencao).join(", ")) : "nenhuma"}.</div></div></div>`;
+          <div class="mudo">Áreas em manutenção: ${Object.keys(manutencao).length ? esc(Object.keys(manutencao).join(", ")) : "nenhuma"}.</div></div>
+        <div class="superficie bloco notif-cartao" id="cf-notif" style="min-height:0;gap:6px"></div></div>`;
+      desenharCartaoNotif($("cf-notif"));
       $("cf-trocar").onclick = async () => {
         const atualS = $("cf-atual").value, nova = $("cf-nova").value;
         if (nova.length < 8 || nova.length > 128 || !nova.trim()) { aviso("A senha nova precisa ter de 8 a 128 caracteres."); return; }

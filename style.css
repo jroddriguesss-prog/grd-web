@@ -347,6 +347,11 @@ button.evento:hover{border-color:var(--amber)}
   background:#241D10;border:1px solid var(--amber);border-radius:4px;padding:10px 14px;box-shadow:0 10px 30px rgba(0,0,0,.5);max-width:calc(100vw - 24px)}
 .faixa-versao b{color:var(--amber2)}
 
+/* Notificações no app (Minha conta) */
+.notif-cartao label.chk{align-items:flex-start;line-height:1.35}
+.notif-cartao label.chk input{margin-top:2px;flex:none}
+.notif-aparelho{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border:1px solid var(--line);border-radius:4px;background:#15181C;font-size:13px}
+
 /* App instalável */
 .login-instalar{margin-top:8px;width:100%;min-height:38px;display:flex;align-items:center;justify-content:center;gap:8px;background:transparent;border:1px dashed var(--line2);border-radius:2px;color:var(--amber2);font:inherit;font-weight:600;cursor:pointer}
 .login-instalar:hover{border-color:var(--amber);background:#1E1A10}

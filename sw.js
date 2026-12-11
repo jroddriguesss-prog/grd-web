@@ -1,7 +1,7 @@
 // App instalável do GRD: o app É o site. Sempre busca a versão publicada (rede primeiro);
 // a cópia local só serve para abrir a tela quando não há internet.
 // Dados da nuvem (Supabase) nunca passam por aqui nem ficam guardados no aparelho.
-const VERSAO = "grd-app-2026-12-11b";
+const VERSAO = "grd-app-2026-12-11c";
 const ARQUIVOS = ["./", "index.html", "style.css", "app.js", "assistente.js", "tutorial.js", "esquema.js", "config.js",
   "fundo.jpg", "manifest.json", "icone-192.png", "icone-512.png", "icone-maskable.png", "icone-apple.png", "favicon.ico"];
 
@@ -33,5 +33,39 @@ self.addEventListener("fetch", (e) => {
       if (req.mode === "navigate") return (await caches.match("index.html")) || Response.error();
       return Response.error();
     }
+  })());
+});
+
+// Notificações do app: enviadas pela ponte do notebook e cifradas para este aparelho.
+// Com o app aberto e em primeiro plano, a notificação aparece sem som.
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { corpo: e.data ? e.data.text() : "" }; }
+  e.waitUntil((async () => {
+    const janelas = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const vendo = janelas.some((c) => c.visibilityState === "visible" && c.focused);
+    await self.registration.showNotification(String(d.titulo || "GRD"), {
+      body: String(d.corpo || ""), icon: "icone-192.png", lang: "pt-BR",
+      tag: d.tag ? String(d.tag) : undefined, renotify: !!d.tag && !vendo, silent: vendo,
+      data: { area: typeof d.area === "string" ? d.area : "", opcoes: d.opcoes && typeof d.opcoes === "object" ? d.opcoes : {} },
+    });
+  })());
+});
+
+// Clique: abre o app (ou traz a janela aberta para a frente) já na tela do aviso.
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const alvo = e.notification.data || {};
+  e.waitUntil((async () => {
+    const janelas = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const app = janelas.find((c) => c.url.startsWith(self.registration.scope));
+    if (app) {
+      try { await app.focus(); } catch { /* o sistema pode recusar o foco */ }
+      app.postMessage({ tipo: "abrir", area: alvo.area || "", opcoes: alvo.opcoes || {} });
+      return;
+    }
+    const url = new URL("./", self.registration.scope);
+    if (alvo.area) url.searchParams.set("abrir", JSON.stringify({ area: alvo.area, opcoes: alvo.opcoes || {} }));
+    await self.clients.openWindow(url.href);
   })());
 });
