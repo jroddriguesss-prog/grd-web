@@ -241,6 +241,18 @@ const ICONES = {
   sol: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/>',
   lua: '<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/>',
   estrela: '<path d="M12 3.2l2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17.03 6.62 19.85l1.03-6L3.3 9.6l6-.9z"/>',
+  // Assistente: análises rápidas, selos e caixa de pergunta
+  cadeado: '<rect x="5" y="11" width="14" height="10" rx="1.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
+  painel: '<path d="M3.5 17.5a8.5 8.5 0 1 1 17 0"/><path d="M12 17.5l4.5-5.5"/><circle cx="12" cy="17.5" r="1.3"/><path d="M6.4 12.3l1.3.8M12 6.6v1.5M17.6 12.3l-1.3.8"/>',
+  mapa: '<path d="M3 6.5l6-3 6 3 6-3v14l-6 3-6-3-6 3z"/><path d="M9 3.5v14M15 6.5v14"/>',
+  fila: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h1.5M4 12h1.5M4 18h1.5"/>',
+  tag: '<path d="M3 12.2V4h8.2L21 13.8 13.8 21z"/><circle cx="7.5" cy="8.5" r="1.5"/>',
+  repetir: '<path d="M17 3l3 3-3 3"/><path d="M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20"/><path d="M7 21l-3-3 3-3"/><path d="M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H4"/>',
+  tendencia: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  tarefa: '<rect x="5" y="4" width="14" height="17" rx="1.5"/><path d="M9 4V2.8h6V4"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>',
+  equipe: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14.5a5 5 0 0 1 4.5 5"/>',
+  limpar: '<path d="M9 20.5h11"/><path d="M4.4 14.6l9.2-9.2a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8l-7.5 7.5a2 2 0 0 1-1.4.6H7.6a2 2 0 0 1-1.4-.6l-1.8-1.8a2 2 0 0 1 0-2.5z"/><path d="M9.5 9.5l5 5"/>',
+  chat: '<path d="M3.5 5h17v11.5H10.5L5.5 20.5v-4h-2z"/>',
 };
 const ico = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONES[n] || '<rect x="4" y="4" width="16" height="16" rx="1"/>'}</svg>`;
 
@@ -314,7 +326,8 @@ const motivo = (n) => (!permitido(n) ? `${n} — sem permissão para o seu perfi
   : emManutencao(n) ? `${n} — em manutenção${manutencao[n].motivo ? ": " + manutencao[n].motivo : ""}. Tente mais tarde.` : `${n} — indisponível`);
 
 // Menu lateral como no app: "Navegação" recolhe para só ícones e cada grupo recolhe/expande pelo
-// cabeçalho (num grupo recolhido a área aberta continua visível). Fica guardado neste aparelho.
+// cabeçalho. Fica guardado neste aparelho. Ao abrir uma área, o grupo dela abre (a área nunca aparece solta
+// sob um grupo recolhido); se o usuário recolher o grupo da área aberta, o cabeçalho fica âmbar com "•".
 const CHAVE_NAV = "grd-web-nav";
 // Seta dos grupos (deixa claro que o cabeçalho abre e recolhe): para baixo aberto, gira para a direita recolhido.
 const SETA_NAV = '<svg class="seta" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>';
@@ -332,18 +345,29 @@ function aplicarMenu() {
   montarNav();
 }
 function alternarMenu() { navPref.recolhida = !navPref.recolhida; gravarNav(); aplicarMenu(); }
+let revelarAtivo = false;   // irPara liga: o próximo montarNav rola o menu até a área aberta
 function montarNav() {
   const fechados = new Set(navPref.recolhida ? [] : navPref.fechados);
   $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início" title="Início">${ico("dashboard")}<span class="rot">Início</span></button>` +
     SECOES.map(([s, nomes]) => {
       const fechado = fechados.has(s), comAberta = nomes.includes(atual);
-      return `<button class="nav-secao${fechado ? " fechada" : ""}" data-secao="${esc(s)}" aria-expanded="${!fechado}" title="${esc(s)}: ${navPref.recolhida ? "expandir o menu" : "recolher ou expandir este grupo"}">${SETA_NAV}<span class="rot">${esc(s)}${fechado && comAberta ? " •" : ""}</span></button>`
+      return `<button class="nav-secao${fechado ? " fechada" : ""}${fechado && comAberta ? " com-aberta" : ""}" data-secao="${esc(s)}" aria-expanded="${!fechado}" title="${esc(s)}: ${navPref.recolhida ? "expandir o menu" : fechado && comAberta ? `a área aberta (${esc(atual)}) está neste grupo; clique para expandir` : "recolher ou expandir este grupo"}">${SETA_NAV}<span class="rot">${esc(s)}${fechado && comAberta ? " •" : ""}</span></button>`
         + nomes.map((n) => {
-          const ok = disponivel(n), m = emManutencao(n) && permitido(n), oculto = fechado && n !== atual;
+          const ok = disponivel(n), m = emManutencao(n) && permitido(n), oculto = fechado;
           return `<button class="nav-item${ok ? "" : " off"}${m ? " manut" : ""}${atual === n ? " ativo" : ""}${oculto ? " no-fechado" : ""}" data-area="${n}" title="${ok && !m ? n : m && ok ? n + " — em manutenção (você entra como Administrador)" : motivo(n)}">${ico(AREAS[n])}<span class="rot">${n}</span>${m ? '<span class="selo-manut" aria-label="em manutenção">🔧</span>' : ""}</button>`;
         }).join("");
     }).join("");
   $("nav").querySelectorAll(".nav-item").forEach((b) => (b.onclick = () => irPara(b.dataset.area)));
+  if (revelarAtivo) {
+    // Ao abrir uma área, o item dela fica à vista no menu (rola só o menu; no celular, a faixa de áreas).
+    revelarAtivo = false;
+    const nav = $("nav"), a = nav.querySelector(".nav-item.ativo");
+    if (a) {
+      const n = nav.getBoundingClientRect(), r = a.getBoundingClientRect();
+      if (r.top < n.top || r.bottom > n.bottom) nav.scrollTop += r.top - n.top - (n.height - r.height) / 2;
+      if (r.left < n.left || r.right > n.right) nav.scrollLeft += r.left - n.left - 8;
+    }
+  }
   $("nav").querySelectorAll(".nav-secao").forEach((b) => (b.onclick = () => {
     if (navPref.recolhida) { alternarMenu(); return; }   // como no app: no modo ícones o cabeçalho expande o menu
     const s = b.dataset.secao;
@@ -403,6 +427,10 @@ function irPara(area, opcoes = {}, modo = "novo") {
   }
   atual = area;
   $("trilha").textContent = "CENTRO DE CONTROLE  /  " + area.toUpperCase();
+  // O grupo da área aberta fica aberto no menu, com a seta para baixo: a hierarquia fica clara.
+  const grupoArea = SECOES.find(([, nomes]) => nomes.includes(area))?.[0];
+  if (grupoArea && navPref.fechados.includes(grupoArea)) { navPref.fechados = navPref.fechados.filter((s) => s !== grupoArea); gravarNav(); }
+  revelarAtivo = true;
   montarNav();
   const c = $("conteudo");
   c.scrollTop = 0;
@@ -735,8 +763,9 @@ function ligarEstadoBase() {
   if (a) a.onclick = atualizarBase;
 }
 function desenharEstadoBase() {
-  const el = $("estado-base");
+  const el = $("estado-base"), selo = $("as-base");
   if (el && base && pub) { el.outerHTML = estadoBase(); ligarEstadoBase(); }
+  if (selo && base && pub) { selo.outerHTML = seloBaseAs(); ligarSeloBaseAs(); }
   desenharStatus();
 }
 // Como Conta › Recarregar base, mas com uma base já aberta: se a nuvem falhar no meio do download, a base aberta
@@ -2664,15 +2693,49 @@ async function modeloAssistente(pergunta, anterior) {
   if (alvo && ["my_work", "team_work"].includes(alvo.topic) && permitido("Planejamento")) { try { ext.work = await lerEspelho("planejamento"); } catch { ext.work = null; } }
   return Assist.preparar(base, ext);
 }
+// Tela: título com os selos (somente leitura e a base consultada), as análises rápidas em cartões com ícone e a
+// conversa num painel próprio, com a caixa de pergunta fixa embaixo e as respostas crescendo acima dela.
+// Cada análise rápida com o seu ícone (as análises e os textos vêm do motor, em assistente.js).
+const ICONE_ANALISE = { "Painel executivo": "painel", "Mapa documental": "mapa", "Fila de tratamento": "fila", "Dossiê por TAG": "tag",
+  "Reprovações repetidas": "repetir", "Evolução histórica": "tendencia", "Minhas atividades": "tarefa", "Carga da equipe": "equipe" };
+// Poucas perguntas diretas de exemplo, diferentes das análises dos cartões. Aparecem com a conversa vazia;
+// depois, cada resposta já traz as próximas perguntas sugeridas.
+const PERGUNTAS_EXEMPLO = ["Resumo geral", "Comparar Elétrica e Instrumentação", "Aguardando envio SIGEM", "Comentários de reprovação"];
+// Texto de exemplo da caixa de pergunta (no celular, curto, para caber).
+const phPergunta = (tag) => (innerWidth <= 520 ? (tag ? "Digite a TAG…" : "Pergunte do seu jeito…")
+  : tag ? "Digite a TAG e tecle Enter para consultar" : "Pergunte do seu jeito, ex.: quantos reprovados tem na instrumentação?");
+const dataBase = (iso) => quandoLocal(iso).replace(",", "");
+// Selo da base que o Assistente consulta. Com base nova publicada, vira um botão para carregá-la.
+function seloBaseAs() {
+  if (baseNova) return `<button class="selo alerta" id="as-base" title="Publicada em ${dataBase(baseNova.criada_em)}; as respostas ainda usam a de ${dataBase(pub.criada_em)}. Clique para carregar a nova.">${ico("refresh")}Base nova disponível: carregar</button>`;
+  return `<span class="selo" id="as-base" title="As respostas usam a base publicada em ${dataBase(pub.criada_em)}${base.last_run ? " (consolidada em " + quando(base.last_run) + ")" : ""}.">${ico("database")}Base: ${dataBase(pub.criada_em)}</span>`;
+}
+function ligarSeloBaseAs() { const b = $("as-base"); if (b && b.tagName === "BUTTON") b.onclick = atualizarBase; }
 function desenharAssistente() {
   if (!conversa) conversa = { id: reqId(), title: "Nova conversa", turns: [] };
-  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
-    ${secao("Assistente Inteligente", "Perguntas em português sobre a base publicada • somente leitura, sem IA externa", `<div class="linha"><button class="btn" id="as-nova">Nova conversa</button><button class="btn" id="as-hist">${ico("history")}Conversas</button></div>`)}
-    <div class="superficie catalogo">${Assist.CATALOGO.map(([t, d, p]) => `<button class="cat" data-p="${esc(p)}"><b>${t}</b><span class="mudo">${d}</span></button>`).join("")}</div>
-    <div class="chat" id="as-chat"></div>
-    <form class="superficie linha" id="as-form" style="gap:8px"><input id="as-q" maxlength="350" placeholder="Pergunte do seu jeito, ex.: quantos reprovados tem na instrumentação?" style="flex:1" autocomplete="off"><button class="btn primario">${ico("send")}Perguntar</button></form>
-    <div class="linha" style="flex-wrap:wrap;gap:6px">${Assist.EXEMPLOS.slice(0, 8).map((e) => `<button class="chip-ex" data-p="${esc(e)}">${esc(e)}</button>`).join("")}</div></div>`;
-  const chat = $("as-chat");
+  const analise = ([t, d, p]) => `<button class="cat" data-p="${esc(p)}" title="${esc(t)}: ${esc(d)}">${ico(ICONE_ANALISE[t] || "bot")}<span class="cat-txt"><b>${esc(t)}</b><span class="mudo">${esc(d)}</span></span></button>`;
+  $("conteudo").innerHTML = `<div class="pagina assistente">
+    <div class="secao-topo"><div class="tit">
+      <div class="as-titulo"><h2 class="titulo">Assistente Inteligente</h2><span class="selos">
+        <span class="selo" title="O assistente só lê a base publicada: não altera, não envia e não apaga nenhum registro.">${ico("cadeado")}Somente leitura</span>${seloBaseAs()}</span></div>
+      <div class="mudo">Perguntas em português sobre a base publicada • sem IA externa: as respostas são calculadas aqui, no navegador</div></div></div>
+    <div class="catalogo" id="as-catalogo" role="group" aria-label="Análises rápidas">${Assist.CATALOGO.map(analise).join("")}</div>
+    <section class="superficie as-painel" aria-label="Conversa com o assistente">
+      <div class="as-cab" id="as-cab"></div>
+      <div class="chat" id="as-chat"></div>
+      <form class="as-entrada" id="as-form">
+        <div class="as-campo">
+          <button type="button" class="as-tag" id="as-tag" aria-pressed="false" title="Consultar uma TAG: o que você digitar em seguida é a TAG pesquisada">${ico("tag")}TAG</button>
+          <input id="as-q" maxlength="350" placeholder="${phPergunta(false)}" autocomplete="off" aria-label="Pergunta ao assistente" title="Enter envia • ↑ repete a última pergunta • Esc limpa o campo">
+          <span class="as-dica" aria-hidden="true"><kbd>Enter ↵</kbd> envia</span>
+        </div>
+        <button type="button" class="btn as-limpar" id="as-limpar-conv" title="Limpar a tela e começar outra conversa (esta continua salva em Conversas)">${ico("limpar")}<span class="rot-as">Limpar</span></button>
+        <button class="btn primario as-enviar" title="Perguntar (Enter)">${ico("send")}<span class="rot-as">Perguntar</span></button>
+      </form>
+    </section></div>`;
+  ligarSeloBaseAs();
+  const chat = $("as-chat"), cab = $("as-cab"), campo = $("as-q");
+  let modoTag = false, vista = 0;   // vista: descarta a lista de conversas que chegar depois de voltar à conversa
   const renderTurno = (t, idx) => {
     const a = t.answer;
     const ins = (a.insights || []).map(([nivel, tit, det]) => `<div class="insight ${nivel}"><b>${esc(tit)}:</b> ${esc(det)}</div>`).join("");
@@ -2687,8 +2750,25 @@ function desenharAssistente() {
       ${a.advice ? `<div class="mudo">${esc(a.advice)}</div>` : ""}${acts ? `<div class="linha" style="flex-wrap:wrap;gap:6px">${acts}</div>` : ""}
       <div class="mudo pequeno">Fonte: ${esc(a.source)}</div><div id="as-tab-${idx}"></div></div></div>`;
   };
+  // Cabeçalho do painel: a conversa aberta e o acesso às conversas salvas.
+  const desenharCab = () => {
+    const n = conversa.turns.length;
+    cab.innerHTML = `<span class="as-cab-tit">${ico("chat")}<b>${esc(n ? conversa.title : "Nova conversa")}</b>${n ? `<span class="mudo">• ${n} pergunta${n > 1 ? "s" : ""}</span>` : ""}</span>
+      <button class="btn mini" id="as-hist" title="Abrir as conversas salvas (as mesmas no celular e no computador)">${ico("history")}Conversas</button>`;
+    $("as-hist").onclick = historico;
+  };
   const render = () => {
-    chat.innerHTML = conversa.turns.length ? conversa.turns.map(renderTurno).join("") : `<div class="superficie mudo">Olá, ${esc(sessao.usuario)}! Escolha uma análise acima ou pergunte do seu jeito. As respostas usam a base publicada em ${quandoLocal(pub.criada_em)}.</div>`;
+    vista++;
+    const n = conversa.turns.length;
+    desenharCab();
+    $("as-catalogo").classList.toggle("compacto", n > 0);   // com a conversa andando, os cartões encolhem e sobra altura
+    $("as-limpar-conv").disabled = !n;
+    chat.classList.toggle("vazio", !n);
+    chat.innerHTML = n ? conversa.turns.map(renderTurno).join("") : `<div class="as-vazio">
+        <div class="as-vazio-ico">${ico("bot")}</div>
+        <h3>Olá, ${esc(sessao.usuario)}!</h3>
+        <p class="mudo">Escolha uma análise rápida acima ou pergunte do seu jeito na caixa abaixo.</p>
+        <div class="as-exemplos"><span class="mudo pequeno">Experimente:</span>${PERGUNTAS_EXEMPLO.map((e) => `<button class="chip-ex" data-p="${esc(e)}">${esc(e)}</button>`).join("")}</div></div>`;
     chat.querySelectorAll("[data-ver]").forEach((b) => (b.onclick = async () => {
       const k = Number(b.dataset.ver), a = conversa.turns[k].answer, alvo = $("as-tab-" + k);
       if (alvo.innerHTML) { alvo.innerHTML = ""; return; }
@@ -2701,15 +2781,22 @@ function desenharAssistente() {
       exportarExcel("Assistente", a.headers, a.rows, (r) => r.map((v) => v ?? ""), [["Pergunta ao assistente", conversa.turns[Number(b.dataset.expAs)]?.question ?? ""]]);
     }));
     chat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
-    chat.scrollTop = chat.scrollHeight;
+    // A pergunta mais recente vai para o alto da conversa: a resposta é lida do começo, logo acima da caixa de
+    // pergunta (resposta curta: a conversa simplesmente desce até o fim). No celular quem rola é a página.
+    const ult = n ? chat.lastElementChild : null;
+    if (!ult) return;
+    if (chat.scrollHeight > chat.clientHeight + 1) chat.scrollTop = Math.max(0, ult.offsetTop - 10);
+    else { const r = ult.getBoundingClientRect(); if (r.top < 0 || r.top > innerHeight * 0.6) ult.scrollIntoView({ block: "start" }); }
   };
+  // Devolve true quando a pergunta foi respondida (a recusa do motor também é uma resposta).
   const perguntar = async (texto) => {
     texto = String(texto || "").trim();
-    if (!texto) return;
-    if (/ $/.test(texto) || texto === "Dossiê TAG") { $("as-q").value = texto.trim() + " "; $("as-q").focus(); return; }
+    if (!texto) return false;
+    if (/ $/.test(texto) || texto === "Dossiê TAG") { campo.value = texto.trim() + " "; campo.focus(); return false; }
     // Contexto = consulta válida da última pergunta (chat_history.context do app).
     const ultimo = conversa.turns.length ? conversa.turns[conversa.turns.length - 1].answer : null;
     const prev = ultimo && ultimo.request && !ultimo.unavailable ? ultimo.request : null;
+    let ok = false;
     carregando("Consultando a base…");
     try {
       const md = await modeloAssistente(texto, prev);
@@ -2718,23 +2805,60 @@ function desenharAssistente() {
       conversa.turns = conversa.turns.slice(-TURNOS_MAX);
       if (conversa.title === "Nova conversa") conversa.title = texto.slice(0, 70);
       guardarConversa(conversa);   // aparelho na hora; nuvem em seguida (sem internet, sobe depois)
+      ok = true;
     } catch (e) { aviso("Falha ao consultar: " + e.message); }
     finally { carregando(""); }
-    $("as-q").value = "";
+    if (!chat.isConnected) return ok;   // saiu do Assistente enquanto consultava
+    if (ok) campo.value = "";   // se falhou, a pergunta fica no campo para tentar de novo
     render();
+    if (matchMedia("(pointer:fine)").matches) campo.focus();   // no celular não abre o teclado sozinho
+    return ok;
   };
-  $("as-form").onsubmit = (e) => { e.preventDefault(); perguntar($("as-q").value); };
-  $("conteudo").querySelectorAll(".catalogo [data-p], .chip-ex[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
-  $("as-nova").onclick = () => { conversa = { id: reqId(), title: "Nova conversa", turns: [] }; render(); };
+  // Botão TAG: o que for digitado em seguida é a TAG consultada (vira "TAG …" na pergunta).
+  const ligarTag = (sim) => {
+    modoTag = sim;
+    $("as-tag").classList.toggle("on", sim);
+    $("as-tag").setAttribute("aria-pressed", String(sim));
+    campo.placeholder = phPergunta(sim);
+  };
+  $("as-tag").onclick = () => { ligarTag(!modoTag); campo.focus(); };
+  $("as-form").onsubmit = async (e) => {
+    e.preventDefault();
+    let t = campo.value.trim();
+    const comTag = modoTag && !!t;
+    if (comTag) t = "TAG " + t.replace(/^tag\b\s*[:=#-]?\s*/i, "");
+    if ((await perguntar(t)) && comTag && campo.isConnected) ligarTag(false);
+  };
+  campo.onkeydown = (e) => {
+    if (e.key === "Escape" && (campo.value || modoTag)) { e.preventDefault(); campo.value = ""; ligarTag(false); }
+    else if (e.key === "ArrowUp" && !campo.value && conversa.turns.length) { e.preventDefault(); campo.value = conversa.turns[conversa.turns.length - 1].question; }
+    else if (e.key === "Backspace" && !campo.value && modoTag) ligarTag(false);
+  };
+  $("as-catalogo").querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
+  $("as-limpar-conv").onclick = () => {
+    if (!conversa.turns.length) return;
+    conversa = { id: reqId(), title: "Nova conversa", turns: [] };
+    render();
+    aviso("Conversa limpa. A anterior continua salva em Conversas.");
+    campo.focus();
+  };
   const historico = async () => {
+    const minha = ++vista;
+    const cabHist = (titulo, extra = "") => {
+      cab.innerHTML = `<span class="as-cab-tit">${ico("history")}<b>${titulo}</b></span>${extra}<button class="btn mini" id="as-voltar">${ico("back")}Voltar à conversa</button>`;
+      $("as-voltar").onclick = () => render();
+    };
+    cabHist("Conversas salvas");
+    chat.classList.remove("vazio");
     chat.innerHTML = esperando("Carregando conversas…");
     const nuvem = await sincronizarConversas();
-    if (!chat.isConnected) return;
+    if (!chat.isConnected || minha !== vista) return;
     const lista = (nuvem ? nuvem.map((x) => ({ id: x.id, title: x.titulo, n: x.perguntas, quando: quandoLocal(x.atualizado_em) }))
       : conversas().map((c) => ({ id: c.id, title: c.title, n: c.turns.length, quando: c.updated ? new Date(c.updated).toLocaleString("pt-BR") : "" }))).filter((c) => idConversa(c.id));
     const onde = nuvem ? "Suas conversas (as mesmas no celular e no computador)"
       : nuvemConversas === "sem-tabela" ? "Conversas salvas neste aparelho" : "Conversas salvas neste aparelho (nuvem indisponível agora)";
-    chat.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:6px"><div class="linha"><h3 class="sec">${onde}</h3><span class="esp"></span>${lista.length ? '<button class="btn" id="as-limpar">Apagar todas</button>' : ""}</div>
+    cabHist(onde, lista.length ? '<button class="btn mini" id="as-apagar-todas">Apagar todas</button>' : "");
+    chat.innerHTML = `<div class="conv-lista">
       ${lista.map((c) => `<div class="conv-item"><button class="evento" data-c="${c.id}"><b>${esc(c.title)}</b><span class="mudo"> • ${fmt(c.n)} pergunta(s)${c.quando ? " • " + esc(c.quando) : ""}</span></button><button class="btn conv-apagar" data-apagar="${c.id}" title="Apagar esta conversa">✕</button></div>`).join("") || '<div class="mudo">Nenhuma conversa salva.</div>'}</div>`;
     chat.querySelectorAll("[data-c]").forEach((b) => (b.onclick = async () => {
       carregando("Abrindo a conversa…");
@@ -2748,14 +2872,13 @@ function desenharAssistente() {
       try { await apagarConversas(b.dataset.apagar); aviso("Conversa apagada."); } catch (e) { aviso(e.message); }
       historico();
     }));
-    if ($("as-limpar")) $("as-limpar").onclick = async () => {
+    if ($("as-apagar-todas")) $("as-apagar-todas").onclick = async () => {
       if (!confirm(nuvem ? "Apagar TODAS as suas conversas do Assistente (no celular e no computador)?" : "Apagar todas as conversas salvas neste aparelho?")) return;
       try { await apagarConversas(); aviso("Conversas apagadas."); render(); } catch (e) { aviso(e.message); }
     };
   };
-  $("as-hist").onclick = historico;
   render();
-  $("as-q").focus();
+  if (matchMedia("(pointer:fine)").matches) campo.focus();
   sincronizarConversas();   // sobe o que ficou só neste aparelho, sem esperar
 }
 
