@@ -15,6 +15,7 @@ let base = null;     // Management decodificado
 let execucoes = [];  // histórico de execuções (tendência)
 let pub = null;      // última publicação
 let atual = "Início";
+let rede = null;     // última resposta da nuvem {ok, ms, em}: barra de status no rodapé
 
 // ---------------- HTTP / Supabase ----------------
 async function http(metodo, caminho, { corpo, token, bruto, prefer } = {}) {
@@ -23,11 +24,15 @@ async function http(metodo, caminho, { corpo, token, bruto, prefer } = {}) {
   if (corpo !== undefined) headers["Content-Type"] = "application/json";
   if (prefer) headers.Prefer = prefer;
   let r;
+  // Tempo até a resposta chegar (sem contar o download do conteúdo): é o que o rodapé mostra.
+  const t0 = performance.now();
   try {
     r = await fetch(CONFIG.url + caminho, { method: metodo, headers, body: corpo === undefined ? undefined : JSON.stringify(corpo) });
   } catch {
+    marcarRede(false);
     throw new Error("Sem conexão com a nuvem. Confira a internet.");
   }
+  marcarRede(true, performance.now() - t0);
   if (!r.ok) {
     const e = new Error("HTTP " + r.status);
     e.status = r.status;
@@ -153,6 +158,7 @@ async function baixarBase() {
   const tupla = decodificar(JSON.parse(texto));
   if (!Array.isArray(tupla) || tupla.length !== 13 || !tupla[0]) throw new Error("Base publicada em formato inesperado.");
   pub = ult[0];
+  baseNova = null; baseVerificada = Date.now();
   base = tupla[0];
   atualPorBase = null;
   execucoes = Array.isArray(tupla[1]) ? tupla[1] : [];
@@ -234,6 +240,7 @@ const ICONES = {
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><circle cx="12" cy="17.3" r=".6"/>',
   sol: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/>',
   lua: '<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/>',
+  estrela: '<path d="M12 3.2l2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17.03 6.62 19.85l1.03-6L3.3 9.6l6-.9z"/>',
 };
 const ico = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONES[n] || '<rect x="4" y="4" width="16" height="16" rx="1"/>'}</svg>`;
 
@@ -254,6 +261,25 @@ const GRUPOS_INICIO = [
   ["01  •  OPERAÇÃO DIÁRIA", ["Consolidação", "Central de consulta", "Pendências", "Envio SIGEM", "Emissões", "Rastreabilidade"]],
   ["02  •  GESTÃO E ACOMPANHAMENTO", ["Visão geral", "Auditoria", "Automações", "Indicadores", "Assistente Inteligente", "Planejamento", "Histórico", "Exportações", "Backups", "Configurações"]],
 ];
+// Uma linha do que cada área faz (cartões do Início), resumida do subtítulo da própria área.
+const DESCRICAO = {
+  "Consolidação": "Lê as conferências e publica a base",
+  "Central de consulta": "Pesquisa por TAG, GRD ou taxonomia",
+  "Pendências": "Reprovações, análises e alertas",
+  "Envio SIGEM": "Aprovados e postagem no SIGEM",
+  "Emissões": "Numeração única das GRDs",
+  "Rastreabilidade": "Linha do tempo de cada TAG",
+  "Visão geral": "Gráficos da situação atual",
+  "Auditoria": "Achados técnicos e revisões",
+  "Automações": "Rotinas agendadas do servidor",
+  "Indicadores": "Histórico diário e previsões",
+  "Assistente Inteligente": "Perguntas sobre a base",
+  "Planejamento": "Atividades, inspeções e metas",
+  "Histórico": "Execuções da consolidação",
+  "Exportações": "Planilhas do Excel da base",
+  "Backups": "Cópias verificadas dos bancos",
+  "Configurações": "Usuários, alertas e manutenção",
+};
 // Todas as áreas funcionam na web. Leitura vem da base publicada e das cópias que o notebook
 // envia (espelho); ações que gravam no servidor viram pedidos que o notebook executa.
 const NA_WEB = new Set(Object.keys(AREAS));
@@ -290,6 +316,8 @@ const motivo = (n) => (!permitido(n) ? `${n} — sem permissão para o seu perfi
 // Menu lateral como no app: "Navegação" recolhe para só ícones e cada grupo recolhe/expande pelo
 // cabeçalho (num grupo recolhido a área aberta continua visível). Fica guardado neste aparelho.
 const CHAVE_NAV = "grd-web-nav";
+// Seta dos grupos (deixa claro que o cabeçalho abre e recolhe): para baixo aberto, gira para a direita recolhido.
+const SETA_NAV = '<svg class="seta" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>';
 const navPref = (() => {
   try {
     const v = JSON.parse(localStorage.getItem(CHAVE_NAV) || "{}");
@@ -309,7 +337,7 @@ function montarNav() {
   $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início" title="Início">${ico("dashboard")}<span class="rot">Início</span></button>` +
     SECOES.map(([s, nomes]) => {
       const fechado = fechados.has(s), comAberta = nomes.includes(atual);
-      return `<button class="nav-secao${fechado ? " fechada" : ""}" data-secao="${esc(s)}" aria-expanded="${!fechado}" title="${esc(s)}: ${navPref.recolhida ? "expandir o menu" : "recolher ou expandir este grupo"}"><span class="seta">${fechado ? "▸" : "▾"}</span><span class="rot">${esc(s)}${fechado && comAberta ? " •" : ""}</span></button>`
+      return `<button class="nav-secao${fechado ? " fechada" : ""}" data-secao="${esc(s)}" aria-expanded="${!fechado}" title="${esc(s)}: ${navPref.recolhida ? "expandir o menu" : "recolher ou expandir este grupo"}">${SETA_NAV}<span class="rot">${esc(s)}${fechado && comAberta ? " •" : ""}</span></button>`
         + nomes.map((n) => {
           const ok = disponivel(n), m = emManutencao(n) && permitido(n), oculto = fechado && n !== atual;
           return `<button class="nav-item${ok ? "" : " off"}${m ? " manut" : ""}${atual === n ? " ativo" : ""}${oculto ? " no-fechado" : ""}" data-area="${n}" title="${ok && !m ? n : m && ok ? n + " — em manutenção (você entra como Administrador)" : motivo(n)}">${ico(AREAS[n])}<span class="rot">${n}</span>${m ? '<span class="selo-manut" aria-label="em manutenção">🔧</span>' : ""}</button>`;
@@ -559,7 +587,8 @@ function contarSenha() {
 function mostrarApp() {
   $("tela-login").hidden = true;
   $("tela-app").hidden = false;
-  $("btn-conta").innerHTML = ico("settings") + "Conta";
+  $("btn-conta").innerHTML = ico("settings") + '<span class="rot-conta">Conta</span>';
+  $("btn-conta").setAttribute("aria-label", `Conta: ${sessao.usuario} • ${sessao.papel}`);
   $("btn-conta").className = "btn";
   $("btn-conta").title = `${sessao.usuario} • ${sessao.papel}`;
   $("btn-busca").innerHTML = ico("search");
@@ -581,6 +610,7 @@ function mostrarApp() {
   // Recarregar a página (F5) mantém a área aberta e os passos para voltar.
   const passo = history.state?.grd ? history.state : null;
   irPara(passo ? passo.area : atual, passo?.opcoes || {}, "trocar");
+  iniciarStatus();
   iniciarAlertas();
   conferirNotificacoes();
   abrirDestinoNotif();
@@ -594,10 +624,11 @@ function secao(titulo, sub, acoes = "") {
 }
 const recarregarBtn = `<button class="btn" data-acao="recarregar">${ico("refresh")}Recarregar</button>`;
 
-function cartao(titulo, icone, cor, valor, extra = "", acao = "", mini = false) {
-  return `<div class="cartao${acao ? " clic" : ""}${mini ? " mini" : ""}" ${acao ? `data-ir="${esc(acao)}"` : ""} title="${acao ? "Clique para abrir os registros relacionados." : ""}">
+// nota: linha opcional embaixo do número (no Início, a variação desde o dia anterior).
+function cartao(titulo, icone, cor, valor, extra = "", acao = "", mini = false, nota = "") {
+  return `<div class="cartao${acao ? " clic" : ""}${mini ? " mini" : ""}" ${acao ? `data-ir="${esc(acao)}" tabindex="0" role="button"` : ""} title="${acao ? "Clique para abrir os registros relacionados." : ""}">
     <div class="cab" style="--c:${cor}"><span style="color:${cor}">${ico(icone)}</span><span>${titulo}</span></div>
-    <div class="val"><span class="num" style="color:${cor}">${valor}</span><span class="extra" style="color:${cor}">${extra}</span></div></div>`;
+    <div class="val"><span class="num" style="color:${cor}">${valor}</span><span class="extra" style="color:${cor}">${extra}</span></div>${nota}</div>`;
 }
 
 function rosca(linhas, modo, campoFiltro = "") {
@@ -647,28 +678,177 @@ function tendencia() {
     <text x="${rr}" y="${H - 6}" style="fill:var(--muted)" font-size="11" text-anchor="end">${dados[dados.length - 1][0].slice(0, 10)}</text></svg>`;
 }
 
+// ---------------- Início ----------------
+// Variação desde o dia anterior. As observações diárias dos Indicadores vêm na própria base publicada e usam as
+// mesmas contagens da situação na última GRD; o total consolidado é o da última execução de cada dia.
+function anteriorAoDia(lista, dia) {
+  for (let i = (lista || []).length - 1; i >= 0; i--) if (lista[i]?.day && lista[i].day < dia) return lista[i];
+  return null;
+}
+// sentido "sobe-ruim": subir é ruim (vermelho) e cair é bom (verde); "neutro": a seta só informa.
+function variacao(atual, antes, dia, sentido) {
+  if (!dia || antes === null || antes === undefined || !Number.isFinite(Number(antes))) return "";
+  const d = Number(atual || 0) - Number(antes), data = `${dia.slice(8, 10)}/${dia.slice(5, 7)}`;
+  const dica = `Comparado com ${data} (${fmt(antes)}), o último dia anterior registrado nos Indicadores.`;
+  if (!d) return `<div class="var" title="${dica}">= igual a ${data}</div>`;
+  const cor = sentido === "sobe-ruim" ? (d > 0 ? " ruim" : " bom") : "";
+  return `<div class="var${cor}" title="${dica}">${d > 0 ? "▲" : "▼"} ${fmt(Math.abs(d))} desde ${data}</div>`;
+}
+
+// Acesso rápido: módulos marcados com a estrela, por usuário, guardados neste aparelho (como os favoritos do app).
+const MAX_FAV = 6;
+const chaveFav = () => "grd-web-favoritos:" + (sessao?.usuario || "");
+function favoritos() {
+  try {
+    const v = JSON.parse(localStorage.getItem(chaveFav()) || "[]");
+    return Array.isArray(v) ? v.filter((n) => typeof n === "string" && n in AREAS).slice(0, MAX_FAV) : [];
+  } catch { return []; }
+}
+function alternarFavorito(area) {
+  let lista = favoritos();
+  if (lista.includes(area)) lista = lista.filter((n) => n !== area);
+  else if (lista.length >= MAX_FAV) { aviso(`O acesso rápido guarda até ${MAX_FAV} módulos. Tire a estrela de um para incluir outro.`); return; }
+  else lista.push(area);
+  try { localStorage.setItem(chaveFav(), JSON.stringify(lista)); } catch { aviso("Este navegador não deixou guardar o acesso rápido."); return; }
+  desenharInicio();
+  document.querySelector(`.fav[data-fav="${CSS.escape(area)}"]`)?.focus();
+}
+
+// Base nova: o site confere sozinho (a cada 2 min, com a tela aberta) e pelo botão; carregar fica a critério do
+// usuário, para ninguém perder o que está fazendo.
+let baseNova = null, baseVerificada = 0, verificandoBase = false;
+const hora = (ms) => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+function estadoBase() {
+  if (baseNova) return `<div class="estado nova" id="estado-base" data-tour="inicio-estado">
+      <div class="estado-cab">●&nbsp; BASE NOVA DISPONÍVEL</div>
+      <span class="mudo">Publicada em ${quandoLocal(baseNova.criada_em)} • a aberta é de ${quandoLocal(pub.criada_em)}</span>
+      <button class="btn primario" id="base-atualizar">${ico("refresh")}Atualizar agora</button></div>`;
+  return `<div class="estado" id="estado-base" data-tour="inicio-estado">
+      <div class="estado-cab">●&nbsp; BASE PUBLICADA<button class="btn-mini" id="base-verificar" title="Verificar agora se há base nova (se houver, ela é carregada)" aria-label="Verificar agora se há base nova">${ico("refresh")}</button></div>
+      <span class="mudo">Consolidada em ${quando(base.last_run)}</span>
+      <span class="mudo">Publicada em ${quandoLocal(pub.criada_em)}</span>
+      <span class="mudo pequeno">${baseVerificada ? `Verificada às ${hora(baseVerificada)} • ` : ""}confere sozinho a cada 2 min</span></div>`;
+}
+function ligarEstadoBase() {
+  const v = $("base-verificar"), a = $("base-atualizar");
+  if (v) v.onclick = () => verificarBaseNova(true);
+  if (a) a.onclick = atualizarBase;
+}
+function desenharEstadoBase() {
+  const el = $("estado-base");
+  if (el && base && pub) { el.outerHTML = estadoBase(); ligarEstadoBase(); }
+  desenharStatus();
+}
+// Como Conta › Recarregar base, mas com uma base já aberta: se a nuvem falhar no meio do download, a base aberta
+// continua na tela e só aparece um aviso (sessão vencida continua levando ao login, por tokenValido).
+async function atualizarBase() {
+  try {
+    carregando("Baixando a base nova…");
+    await baixarBase();
+    await Promise.all([lerManutencao(), lerNotebook()]);
+    manutLida = Date.now();
+    mostrarApp();
+    aviso(`✓ Base atualizada: publicada em ${quandoLocal(pub.criada_em)}.`);
+  } catch (e) {
+    const motivo = String(e.detalhe || e.message || "").trim().replace(/[.!]?$/, ".");
+    if (sessao) aviso(`Não foi possível carregar a base nova agora. ${motivo} A base aberta continua na tela.`);
+  } finally {
+    carregando("");
+  }
+}
+async function verificarBaseNova(manual = false) {
+  if (!sessao || !pub || verificandoBase) return;
+  verificandoBase = true;
+  $("base-verificar")?.classList.add("girando");
+  let ok = false;
+  try {
+    const r = await api("GET", "/rest/v1/publicacoes?select=pasta,criada_em&order=id.desc&limit=1");
+    baseVerificada = Date.now();
+    baseNova = r[0] && r[0].pasta !== pub.pasta ? r[0] : null;
+    ok = true;
+  } catch (e) {
+    if (manual) aviso("Não foi possível verificar agora: " + (e.detalhe || e.message));
+  } finally {
+    verificandoBase = false;
+    desenharEstadoBase();
+  }
+  if (!ok || !manual) return;
+  if (baseNova) await atualizarBase();
+  else aviso(`Você já está com a base mais recente (publicada em ${quandoLocal(pub.criada_em)}).`);
+}
+
+// Barra de status (rodapé, em todas as telas): nuvem (tempo até a resposta chegar), sinal do notebook e a base aberta.
+const marcarRede = (ok, ms) => { rede = { ok, ms: ok && ms !== undefined ? Math.round(ms) : null, em: Date.now() }; desenharStatus(); };
+function haQuanto(ms) {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
+}
+function desenharStatus() {
+  const n = $("st-nuvem"), nb = $("st-notebook"), b = $("st-base");
+  if (!n || !nb || !b) return;
+  const marcar = (el, cls, txt, dica) => { el.className = "st" + (cls ? " " + cls : ""); el.textContent = txt; el.title = dica; };
+  if (!rede) marcar(n, "", "● Nuvem", "Conexão com a nuvem.");
+  else if (!rede.ok) marcar(n, "ruim", "● Nuvem: sem conexão", `Sem resposta da nuvem às ${hora(rede.em)}. Confira a internet; o site tenta de novo sozinho.`);
+  else marcar(n, "bom", "● Nuvem conectada" + (rede.ms !== null ? ` · ${rede.ms} ms` : ""), `Tempo de resposta da última consulta à nuvem, há ${haQuanto(rede.em)}.`);
+  if (!notebook) marcar(nb, "ruim", "● Notebook: sem sinal", "A ponte do notebook não deu sinal. Pedidos ficam na fila e são executados quando ele ligar.");
+  else if (notebookOnline()) marcar(nb, "bom", "● Notebook ligado", `Visto há ${haQuanto(Date.parse(notebook.visto_em))}. Pedidos são executados em poucos segundos.`);
+  else marcar(nb, "alerta", "● Notebook desligado", `Visto pela última vez em ${quandoLocal(notebook.visto_em)}. Pedidos ficam na fila por até 2 horas.`);
+  b.hidden = !pub;
+  if (!pub) return;
+  if (baseNova) marcar(b, "st-base alerta", "⬆ Base nova disponível: clique para carregar", `Publicada em ${quandoLocal(baseNova.criada_em)}.`);
+  else marcar(b, "st-base", `Base publicada em ${quandoLocal(pub.criada_em)}`, (baseVerificada ? `Verificada às ${hora(baseVerificada)}. ` : "") + "Clique para verificar agora se há base nova.");
+}
+let statusIniciado = false, statusChecado = 0;
+async function atualizarStatus() {
+  if (!sessao || $("tela-app").hidden) return;
+  if (document.hidden || Date.now() - statusChecado < 100000) { desenharStatus(); return; }
+  statusChecado = Date.now();
+  await Promise.all([lerNotebook(), verificarBaseNova()]);
+}
+function iniciarStatus() {
+  desenharStatus();
+  if (statusIniciado) return;
+  statusIniciado = true;
+  statusChecado = Date.now();   // carregar() acabou de ler o notebook e a base
+  $("st-base").onclick = () => (baseNova ? atualizarBase() : verificarBaseNova(true));
+  setInterval(atualizarStatus, 2 * 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) atualizarStatus(); });
+}
+
 function desenharInicio() {
   const t = base.totals || {}, st = base.status_counts || {};
-  const tiles = GRUPOS_INICIO.map(([g, nomes]) => `<div class="grupo-tit">${g}</div><div class="tiles">${nomes.map((n) => {
-    const ok = disponivel(n);
-    return `<button class="tile${ok ? "" : " off"}" data-area="${n}" title="${ok ? n : motivo(n)}">${ico(AREAS[n])}<span>${n}</span></button>`;
-  }).join("")}</div>`).join("");
-  $("conteudo").innerHTML = `<div class="pagina">
+  const total = t.documents || Object.values(st).reduce((a, b) => a + b, 0);
+  const dia = String(base.last_run || "").slice(0, 10), h = extras.indicadores;
+  const ob = anteriorAoDia(h?.observations, dia), og = ob?.scopes?.Geral, ex = anteriorAoDia(h?.executions, dia);
+  // "Alertas" soma todas as pendências; as operacionais são as não aprovadas na última GRD (gestao.project).
+  const operacionais = (st["REPROVADO"] || 0) + (st["EM ANÁLISE"] || 0) + (st["REVISAR"] || 0), tecnicos = (t.pending || 0) - operacionais;
+  const divisao = tecnicos >= 0 ? `<div class="var" title="Operacionais: reprovadas, em análise e a revisar na última GRD. Técnicos: disciplina, leitura e validação das fontes.">${fmt(operacionais)} operacionais • ${fmt(tecnicos)} técnicos</div>` : "";
+  const favs = favoritos(), rapidos = favs.filter(disponivel);
+  const acesso = rapidos.length
+    ? `<div class="acesso-rapido"><span class="ar-tit">${ico("estrela")}Acesso rápido</span>${rapidos.map((n) => `<button class="ar-item" data-area="${esc(n)}" title="${esc(n)}: ${esc(DESCRICAO[n] || "")}">${ico(AREAS[n])}<span>${esc(n)}</span></button>`).join("")}</div>`
+    : `<div class="acesso-rapido vazio">${ico("estrela")}<span>Clique na estrela de um módulo para fixá-lo aqui, no acesso rápido.</span></div>`;
+  const grupos = GRUPOS_INICIO.map(([g, nomes], i) => `<section class="grupo ${i ? "gestao" : "op"}"><div class="grupo-tit">${g}</div><div class="tiles">${nomes.map((n) => {
+    const ok = disponivel(n), fav = favs.includes(n);
+    const estrela = ok ? `<button class="fav${fav ? " on" : ""}" data-fav="${n}" aria-pressed="${fav}" title="${fav ? "Tirar do acesso rápido" : "Fixar no acesso rápido"}" aria-label="${fav ? `Tirar ${n} do acesso rápido` : `Fixar ${n} no acesso rápido`}">${ico("estrela")}</button>` : "";
+    return `<div class="tile-caixa"><button class="tile${ok ? "" : " off"}${fav ? " favorito" : ""}" data-area="${n}" title="${ok ? `${n}: ${DESCRICAO[n] || ""}` : motivo(n)}">${ico(AREAS[n])}<span class="txt"><span class="tile-nome">${n}</span><span class="tile-sub">${DESCRICAO[n] || ""}</span></span></button>${estrela}</div>`;
+  }).join("")}</div></section>`).join("");
+  $("conteudo").innerHTML = `<div class="pagina inicio">
     <div class="superficie inicio-topo">
-      <div style="flex:1;min-width:240px"><h2 class="titulo">Início • Central de acesso</h2>
-        <div class="mudo">Controle da qualidade  •  Elétrica, Instrumentação e Telecom</div>
-        <div class="mudo" style="margin-top:6px">Sessão: ${esc(sessao.usuario)} • ${esc(sessao.papel)} • acesso pela nuvem (web)</div></div>
-      <div class="estado" data-tour="inicio-estado">●  BASE PUBLICADA<br><span class="mudo" style="font-weight:400">Consolidada em ${quando(base.last_run)}<br>Publicada em ${quandoLocal(pub.criada_em)}</span></div>
+      <div class="inicio-tit"><h2 class="titulo">Central de acesso</h2>
+        <div class="mudo">Controle da qualidade • Elétrica, Instrumentação e Telecom &nbsp;|&nbsp; Sessão: ${esc(sessao.usuario)} • ${esc(sessao.papel)} • acesso pela nuvem (web)</div>
+        ${acesso}</div>
+      ${estadoBase()}
     </div>
     <div class="grade-cartoes" data-tour="inicio-cartoes">
-      ${cartao("Registros consolidados", "database", COR.amber, fmt(t.consolidated), "", "Central de consulta")}
-      ${cartao("Reprovadas na última GRD", "cross", COR.red, fmt(st["REPROVADO"]), "", "Pendências|Reprovação atual")}
-      ${cartao("Em análise na última GRD", "history", COR.gold, fmt(st["EM ANÁLISE"]), "", "Pendências|Em análise atual")}
-      ${cartao("Alertas", "alert", COR.gold, fmt(t.pending), "", "Pendências|Todas")}
+      ${cartao("Registros consolidados", "database", COR.amber, fmt(t.consolidated), "", "Central de consulta", false, variacao(t.consolidated, ex?.consolidated, ex?.day, "neutro"))}
+      ${cartao("Reprovadas na última GRD", "cross", COR.red, fmt(st["REPROVADO"]), pct(st["REPROVADO"] || 0, total), "Pendências|Reprovação atual", false, variacao(st["REPROVADO"], og?.denied, ob?.day, "sobe-ruim"))}
+      ${cartao("Em análise na última GRD", "history", COR.gold, fmt(st["EM ANÁLISE"]), pct(st["EM ANÁLISE"] || 0, total), "Pendências|Em análise atual", false, variacao(st["EM ANÁLISE"], og?.analysis, ob?.day, "neutro"))}
+      ${cartao("Alertas", "alert", COR.gold, fmt(t.pending), "", "Pendências|Todas", false, divisao)}
     </div>
-    <div class="superficie" data-tour="inicio-modulos"><div class="linha"><h3 class="sec">Módulos do sistema</h3><span class="esp"></span><span class="mudo">${Object.keys(AREAS).filter(permitido).length} de ${Object.keys(AREAS).length} áreas no seu perfil • ${Object.keys(AREAS).filter(disponivel).length} na versão web</span></div>${tiles}</div>
+    <div class="superficie modulos" data-tour="inicio-modulos"><div class="linha"><h3 class="sec">Módulos do sistema</h3><span class="esp"></span><span class="mudo">${Object.keys(AREAS).filter(permitido).length} de ${Object.keys(AREAS).length} áreas no seu perfil • ${Object.keys(AREAS).filter(disponivel).length} na versão web</span></div>${grupos}</div>
   </div>`;
   ligarConteudo();
+  ligarEstadoBase();
 }
 
 // ---------- Filtro da Visão geral: os gráficos recalculam sobre os registros filtrados ----------
@@ -1891,6 +2071,7 @@ let notebook = null;   // {visto_em}
 async function lerNotebook() {
   try { const r = await api("GET", "/rest/v1/espelho?select=dados&chave=eq.servidor"); notebook = r[0]?.dados || null; }
   catch { notebook = null; }
+  desenharStatus();
 }
 // A ponte dá sinal a cada 30 s; 3 min sem sinal = notebook desligado, sem internet ou fora da rede.
 const notebookOnline = () => !!notebook && Date.now() - Date.parse(notebook.visto_em) < 3 * 60000;
@@ -2846,12 +3027,18 @@ function desenharConfiguracoes(opcoes = {}) {
 
 function ligarConteudo() {
   const c = $("conteudo");
-  c.querySelectorAll("[data-ir]").forEach((el) => (el.onclick = () => {
-    const [area, extra] = el.dataset.ir.split("|");
-    if (area === "Pendências") irPara(area, { categoria: extra || "Operacionais" });
-    else irPara(area, extra ? { status: extra } : {});
-  }));
-  c.querySelectorAll(".tile").forEach((b) => (b.onclick = () => irPara(b.dataset.area)));
+  c.querySelectorAll("[data-ir]").forEach((el) => {
+    const ir = () => {
+      const [area, extra] = el.dataset.ir.split("|");
+      if (area === "Pendências") irPara(area, { categoria: extra || "Operacionais" });
+      else irPara(area, extra ? { status: extra } : {});
+    };
+    el.onclick = ir;
+    // Cartões abrem também pelo teclado (Tab até o cartão e Enter); botões já fazem isso sozinhos.
+    if (el.tagName !== "BUTTON") el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ir(); } };
+  });
+  c.querySelectorAll(".tile, .ar-item").forEach((b) => (b.onclick = () => irPara(b.dataset.area)));
+  c.querySelectorAll(".fav").forEach((b) => (b.onclick = () => alternarFavorito(b.dataset.fav)));
   c.querySelectorAll('[data-acao="recarregar"]').forEach((b) => (b.onclick = carregar));
 }
 
@@ -3026,6 +3213,15 @@ const buscaGlobal = () => {
 };
 $("busca-global").addEventListener("keydown", (e) => { if (e.key === "Enter") buscaGlobal(); });
 $("btn-busca").onclick = buscaGlobal;
+// Ctrl+K (⌘K no Mac) leva direto para a pesquisa, de qualquer tela. Com tutorial ou janela aberta, não faz nada.
+if (matchMedia("(pointer: fine)").matches) $("busca-global").placeholder = "Pesquisa: TAG, GRD ou taxonomia  (Ctrl+K)";
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || String(e.key || "").toLowerCase() !== "k") return;
+  if ($("tela-app").hidden || document.querySelector(".tour, .modal-fundo")) return;
+  e.preventDefault();
+  $("busca-global").focus();
+  $("busca-global").select();
+});
 
 // Login: mostrar/ocultar senha, contador, Caps Lock.
 $("olho").innerHTML = OLHO(false);

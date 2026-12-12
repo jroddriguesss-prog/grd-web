@@ -132,14 +132,18 @@
     <aside class="lateral" id="lateral">
       <button class="nav-titulo" id="nav-recolher"><span class="ico" data-ico="menu"></span>Navegação</button>
       <nav id="nav"></nav>
-      <div class="lateral-rodape">● &nbsp;Nuvem</div>
     </aside>
     <main class="conteudo" id="conteudo"></main>
   </div>
 
-  <footer class="rodape">
-    <span>●&nbsp; NUVEM &nbsp;|&nbsp; BASE PUBLICADA &nbsp;|&nbsp; AÇÕES PELO NOTEBOOK</span>
-    <span class="mudo">Pronto &nbsp; V5.6.2 &nbsp;/&nbsp; Web</span>
+  <!-- Barra de status: preenchida pelo app.js (desenharStatus) -->
+  <footer class="rodape" id="rodape">
+    <span class="st" id="st-nuvem">●&nbsp; Nuvem</span>
+    <span class="st" id="st-notebook"></span>
+    <button class="st st-base" id="st-base" type="button" hidden></button>
+    <span class="esp"></span>
+    <span class="atalhos"><kbd>Ctrl</kbd>+<kbd>K</kbd> pesquisar &nbsp;·&nbsp; <kbd>Alt</kbd>+<kbd>←</kbd> voltar</span>
+    <span class="versao">V5.6.2 &nbsp;/&nbsp; Web</span>
   </footer>
 </div>
 

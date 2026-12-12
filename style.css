@@ -194,9 +194,14 @@ input[type=checkbox]{min-height:0;accent-color:var(--amber);width:16px;height:16
 .lateral nav{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
 .nav-titulo{display:flex;align-items:center;gap:8px;border:1px solid var(--line2);border-radius:3px;background:var(--btn);padding:7px 12px;font-weight:600;cursor:pointer}
 .nav-titulo svg.i{color:var(--amber)}
-.nav-secao{display:flex;align-items:center;gap:6px;width:100%;flex:none;background:none;border:0;text-align:left;cursor:pointer;padding:8px 10px 2px;color:var(--muted);font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase}
+.nav-secao{display:flex;align-items:center;gap:6px;width:100%;flex:none;background:none;border:0;border-radius:3px;text-align:left;cursor:pointer;padding:9px 6px 4px 6px;color:var(--muted);font-size:10.5px;font-weight:700;letter-spacing:1px;text-transform:uppercase}
 .nav-secao:hover{color:var(--text)}
-.nav-secao .seta{width:10px;flex:none;font-size:9px;letter-spacing:0}
+.nav-secao:hover .seta{color:var(--amber)}
+.nav-secao:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
+/* Seta que gira e linha depois do nome: o cabeçalho do grupo abre e recolhe, e não se confunde com uma área. */
+.nav-secao .seta{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
+.nav-secao.fechada .seta{transform:rotate(-90deg)}
+.nav-secao::after{content:"";flex:1;height:1px;background:var(--line);margin-left:4px}
 .nav-item.no-fechado{display:none}
 .nav-item{display:flex;align-items:center;gap:10px;height:34px;flex:none;background:transparent;border:0;border-left:3px solid transparent;text-align:left;padding:5px 12px 5px 9px;font-weight:500;cursor:pointer}
 .nav-item svg.i{width:20px;height:20px;color:var(--muted)}
@@ -206,16 +211,26 @@ input[type=checkbox]{min-height:0;accent-color:var(--amber);width:16px;height:16
 .nav-item.off{color:var(--off);cursor:default}
 .nav-item.off svg.i{color:var(--off2)}
 .nav-item.off:hover{background:none}
-.lateral-rodape{color:var(--green);font-size:11px;padding:4px 6px}
 .lateral.recolhida{width:66px}
 .lateral.recolhida .rot{display:none}
 /* No modo ícones os grupos viram separadores; clicar num deles expande o menu (como no app). */
 .lateral.recolhida .nav-secao{display:block;height:9px;padding:0;margin:4px 9px 1px;border-top:1px solid var(--line2);width:auto}
-.lateral.recolhida .nav-secao .seta,.lateral.recolhida .nav-secao .rot{display:none}
+.lateral.recolhida .nav-secao .seta,.lateral.recolhida .nav-secao .rot,.lateral.recolhida .nav-secao::after{display:none}
 .lateral.recolhida .nav-item{justify-content:center;padding:5px 0}
 
 .conteudo{flex:1;min-width:0;overflow:auto;padding:1px}
-.rodape{flex:none;display:flex;justify-content:space-between;gap:12px;color:var(--green);font-size:11px;padding:0 4px}
+/* Barra de status: nuvem, notebook, base aberta e atalhos do teclado */
+.rodape{flex:none;display:flex;align-items:center;gap:16px;color:var(--muted);font-size:11px;padding:0 4px;min-height:18px}
+.rodape .esp{flex:1}
+.rodape .st{white-space:nowrap;background:none;border:0;padding:0;font:inherit;color:inherit}
+.rodape .st.bom{color:var(--green)}
+.rodape .st.ruim{color:var(--red)}
+.rodape .st.alerta{color:var(--amber2);font-weight:700}
+.rodape .st-base{cursor:pointer}
+.rodape .st-base:hover{color:var(--amber2);text-decoration:underline}
+.rodape .atalhos,.rodape .versao{white-space:nowrap}
+.rodape kbd{font:10px Consolas,monospace;border:1px solid var(--line2);border-bottom-width:2px;border-radius:3px;padding:0 4px;background:var(--btn);color:var(--suave)}
+@media (hover:none){.rodape .atalhos{display:none}}
 
 /* ---------- Componentes ---------- */
 .pagina{display:flex;flex-direction:column;gap:12px;min-height:100%}
@@ -237,6 +252,15 @@ h3.sec{margin:0;font-size:15px;font-weight:700;color:var(--titulo)}
 .cartao .extra{font-weight:600}
 .cartao.mini{min-height:72px;padding:8px 10px}
 .cartao.mini .num{font-size:24px}
+/* Variação desde o dia anterior (Início) */
+.cartao .var{font-size:12px;font-weight:600;color:var(--muted);margin-top:auto}
+.cartao .var.bom{color:var(--green)}
+.cartao .var.ruim{color:var(--red)}
+/* Cartão clicável: seta no canto; ao passar o mouse, borda âmbar e a seta anda */
+.cartao.clic .cab::after{content:"›";margin-left:auto;font-size:20px;line-height:16px;color:var(--muted);transition:transform .15s,color .15s}
+.cartao.clic:hover{border-color:var(--amber)}
+.cartao.clic:hover .cab::after{color:var(--amber);transform:translateX(3px)}
+.cartao.clic:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
 .grade-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:10px}
 .grade-2{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 .bloco{display:flex;flex-direction:column;gap:6px;min-height:290px}
@@ -270,16 +294,104 @@ h3.sec{margin:0;font-size:15px;font-weight:700;color:var(--titulo)}
 .tend{width:100%;height:120px;display:block}
 
 /* Início */
-.inicio-topo{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
-.estado{color:var(--green);font-weight:700;text-align:right}
-.grupo-tit{font-size:11px;font-weight:700;color:var(--muted);margin:6px 0 2px}
-.tiles{display:flex;flex-wrap:wrap;gap:8px}
-.tile{width:144px;height:108px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px;font-weight:600;cursor:pointer;text-align:center}
-.tile svg.i{width:34px;height:34px;color:var(--amber);stroke-width:1.6}
-.tile:hover{background:linear-gradient(var(--tile-hover),var(--panel));border-color:var(--amber);color:var(--titulo)}
+.inicio-topo{display:flex;gap:12px 20px;align-items:flex-start;flex-wrap:wrap}
+.inicio-tit{flex:1;min-width:260px;display:flex;flex-direction:column;gap:4px}
+.estado{color:var(--green);font-weight:700;text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.estado .mudo{font-weight:400}
+.estado-cab{display:flex;align-items:center;gap:8px;min-height:26px}
+.estado.nova{color:var(--amber2)}
+.estado.nova .btn{margin-top:6px}
+.btn-mini{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;flex:none;border:1px solid var(--line2);border-radius:4px;background:var(--btn);color:var(--amber);cursor:pointer;padding:0}
+.btn-mini:hover{border-color:var(--amber);background:var(--hover)}
+.btn-mini svg.i{width:15px;height:15px}
+.btn-mini.girando svg.i{animation:girar .9s linear infinite}
+@keyframes girar{to{transform:rotate(360deg)}}
+/* Acesso rápido: módulos marcados com a estrela */
+.acesso-rapido{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ar-tit{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--amber2);margin-right:2px}
+.ar-tit svg.i{width:13px;height:13px;fill:currentColor}
+.ar-item{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line2);border-radius:14px;background:var(--btn);padding:4px 11px 4px 8px;font-weight:600;cursor:pointer}
+.ar-item svg.i{width:15px;height:15px;color:var(--amber)}
+.ar-item:hover{border-color:var(--amber);color:var(--amber2);background:var(--hover)}
+.acesso-rapido.vazio{color:var(--muted);font-size:12px}
+.acesso-rapido.vazio svg.i{width:14px;height:14px;color:var(--amber)}
+/* Módulos em grade fixa: Operação diária (os mais usados) em 6 cartões maiores; Gestão em 5 × 2. Numa tela alta
+   os cartões crescem para a página ocupar a tela inteira, e ícones, textos e espaços acompanham a altura da tela
+   (vh), para o cartão grande não ficar vazio. */
+.inicio{gap:clamp(12px,1.5vh,18px)}
+.inicio .modulos{flex:1 0 auto;display:flex;flex-direction:column;gap:clamp(12px,1.7vh,22px);container-type:inline-size}
+.grupo{display:flex;flex-direction:column;gap:clamp(6px,.8vh,10px)}
+.grupo.op{flex:1 0 auto;max-height:330px;margin-top:auto}
+.grupo.gestao{flex:2 0 auto;max-height:480px;margin-bottom:auto}
+.grupo-tit{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.3px}
+.tiles{flex:1;display:grid;gap:clamp(10px,1.1vh,14px);grid-auto-rows:1fr}
+.grupo.op .tiles{grid-template-columns:repeat(6,minmax(0,1fr))}
+.grupo.gestao .tiles{grid-template-columns:repeat(5,minmax(0,1fr))}
+.tile-caixa{position:relative;display:flex;min-width:0}
+.tile{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(7px,1vh,12px);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 10px;font-weight:600;cursor:pointer;text-align:center;transition:border-color .15s,box-shadow .15s}
+.tile .txt{display:flex;flex-direction:column;gap:3px;min-width:0}
+.tile-nome{font-size:clamp(14px,1.45vh,16px);color:var(--titulo);line-height:1.2}
+.tile-sub{font-size:clamp(11.5px,1.17vh,13px);font-weight:400;color:var(--muted);line-height:1.3}
+.tile svg.i{width:clamp(28px,3vh,38px);height:clamp(28px,3vh,38px);color:var(--amber);stroke-width:1.6}
+.grupo.op .tile{min-height:138px}
+.grupo.op .tile svg.i{width:clamp(40px,4.4vh,54px);height:clamp(40px,4.4vh,54px)}
+.grupo.op .tile-nome{font-size:clamp(15px,1.6vh,18px)}
+/* Duas linhas reservadas para a descrição: ícones e nomes ficam alinhados na fileira */
+.grupo.op .tile-sub{min-height:2.6em}
+.grupo.gestao .tile{min-height:88px}
+.tile:hover{background:linear-gradient(var(--tile-hover),var(--panel));border-color:var(--amber);box-shadow:0 8px 20px var(--sombra)}
+.tile:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
+.tile.favorito{border-color:var(--sel-borda2)}
 .tile.off{background:var(--desab-fundo);color:var(--desab-txt);cursor:default}
+.tile.off .tile-nome,.tile.off .tile-sub{color:var(--desab-txt)}
 .tile.off svg.i{color:var(--off)}
-.tile.off:hover{background:var(--desab-fundo);border-color:var(--line)}
+.tile.off:hover{background:var(--desab-fundo);border-color:var(--line);box-shadow:none}
+/* Estrela do acesso rápido: aparece ao passar o mouse; marcada, fica sempre à vista */
+.fav{position:absolute;top:6px;right:6px;width:26px;height:26px;display:flex;align-items:center;justify-content:center;border:0;border-radius:4px;background:transparent;color:var(--muted);cursor:pointer;opacity:0;padding:0;transition:opacity .15s,color .15s}
+.fav svg.i{width:16px;height:16px}
+.tile-caixa:hover .fav,.fav:focus-visible{opacity:1}
+.fav:hover{color:var(--amber2);background:var(--hover2)}
+.fav.on{opacity:1;color:var(--amber)}
+.fav.on svg.i{fill:currentColor}
+@media (hover:none){.fav{opacity:.6}}
+/* Larguras menores (inclusive com o menu aberto num notebook): menos colunas, nunca cartão espremido */
+@container (max-width:900px){
+  .grupo.op .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .grupo.op{max-height:none}
+}
+@container (max-width:760px){
+  .grupo.gestao .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grupo.gestao{max-height:none}
+  .grupo.gestao .tile{flex-direction:row;justify-content:flex-start;text-align:left;gap:12px;padding:10px 34px 10px 14px}
+}
+@container (max-width:480px){
+  .grupo.op .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grupo.op .tile{min-height:112px;padding:12px 8px}
+  .grupo.gestao .tiles{grid-template-columns:1fr}
+  .grupo.gestao .tile{min-height:64px}
+}
+/* Os 4 indicadores ocupam a linha inteira (sem vão à direita) */
+.inicio .grade-cartoes{grid-template-columns:repeat(4,minmax(0,1fr))}
+/* Tela baixa (notebook 1366 × 768 até ~900 px de altura): tudo um pouco mais compacto para o Início caber sem rolar */
+@media (max-height:900px) and (min-width:821px){
+  .inicio{gap:10px}
+  .inicio .inicio-topo{padding:10px 13px}
+  .inicio .inicio-tit h2.titulo{font-size:21px}
+  .inicio .acesso-rapido{margin-top:2px}
+  .inicio .estado-cab{min-height:22px}
+  .inicio .btn-mini{width:22px;height:22px}
+  .inicio .cartao{min-height:0;padding:8px 10px;gap:2px}
+  .inicio .cartao .num{font-size:24px}
+  .inicio .modulos{gap:8px;padding:10px 13px}
+  .inicio .grupo{gap:4px}
+  .inicio .tiles{gap:8px}
+  .inicio .tile .txt{gap:1px}
+  .inicio .tile-sub{font-size:11px}
+  .inicio .grupo.op .tile{min-height:104px;padding-top:8px;padding-bottom:8px;gap:6px}
+  .inicio .grupo.op .tile svg.i{width:32px;height:32px}
+  .inicio .grupo.gestao .tile{min-height:0;padding-top:7px;padding-bottom:7px;gap:5px}
+  .inicio .grupo.gestao .tile svg.i{width:24px;height:24px}
+}
 
 /* Tabela (QTableView) */
 .filtros{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end}
@@ -525,21 +637,23 @@ button.evento:hover{border-color:var(--amber)}
   .tour-pular{display:none}
   .barra-topo{flex-wrap:wrap;row-gap:6px}
   /* Pesquisa numa linha; abaixo, a seta Voltar ao lado do caminho (sem gastar uma linha só para ela). */
-  .acoes-topo{flex:1 1 100%;order:1}
+  /* min-width:0 e width:0: a pesquisa fica com o espaço que sobra e a linha nunca passa da largura do celular */
+  .acoes-topo{flex:1 1 100%;order:1;min-width:0}
   .btn.voltar{order:2;padding:3px 8px}
   .trilha{flex:1 1 0;order:3}
-  #busca-global{width:auto;flex:1;min-width:0}
+  #busca-global{width:0;flex:1;min-width:0}
   .corpo{flex-direction:column}
   .lateral{width:auto}
   .lateral nav{flex-direction:row;overflow-x:auto;gap:4px}
-  .lateral .nav-secao,.lateral .nav-titulo,.lateral .lateral-rodape,.nav-item.off{display:none}
+  .lateral .nav-secao,.lateral .nav-titulo,.nav-item.off{display:none}
   .nav-item{border-left:0;border-bottom:3px solid transparent;white-space:nowrap}
   .nav-item.ativo{border-bottom-color:var(--amber)}
   .conteudo{overflow:visible}
-  .grade-cartoes{grid-template-columns:1fr 1fr}
+  .grade-cartoes,.inicio .grade-cartoes{grid-template-columns:1fr 1fr}
   .tabela-caixa{max-height:65vh}
-  .rodape{flex-direction:column}
-  .tile{width:calc(50% - 4px)}
+  .rodape{flex-wrap:wrap;gap:4px 12px}
+  .rodape .esp{display:none}
+  .estado{text-align:left;align-items:flex-start}
   .rosca svg{width:150px;height:150px}
   /* Faixa de áreas no celular: todas visíveis, mesmo com grupo ou menu recolhido no computador. */
   .lateral .nav-item.no-fechado:not(.off){display:flex}
@@ -550,6 +664,8 @@ button.evento:hover{border-color:var(--amber)}
   .rot-voltar{display:none}
   .modal.conferencia{width:100%;height:92vh;padding:10px}
 }
+/* Celular estreito: "Conta" vira só o ícone, para a pesquisa ter espaço */
+@media (max-width:420px){.rot-conta{display:none}}
 
 /* Entrada animada: o que ainda espera a vez fica invisível na tela, mas sai na impressão */
 @media print{[data-entrada]{opacity:1!important}}
