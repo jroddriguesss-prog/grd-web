@@ -1,13 +1,16 @@
 // GRD | Centro de Controle — efeito elétrico no logotipo, em JavaScript puro + WebGL2 (sem bibliotecas).
-// Reescrito a partir do funcionamento do ElectricLogo (React Bits), com os mesmos parâmetros e valores do
-// exemplo pedido: o desenho do logotipo vira um campo de distância (calculado uma vez); a cada quadro um
+// Reescrito a partir do funcionamento do ElectricLogo (React Bits), com os mesmos parâmetros do exemplo
+// pedido: o desenho do logotipo vira um campo de distância (calculado uma vez); a cada quadro um
 // shader desenha "fios" de energia que seguem o contorno deformado por ruído, com brilho, cintilação,
 // arcos que saltam entre pontos da borda e mais energia perto do cursor. Sem WebGL2 não faz nada: o
 // logotipo fica como está. Pausa sozinho fora da tela e com a aba em segundo plano.
 
+// Valores do exemplo, suavizados: mais lento, menos estalo, cintilação, brilho e arcos.
+// (Originais: estalo 1.5, arcos 1, velocidade 2.5, intensidade 1, brilho 1, cintilar 0.6, cursorIntensidade 0.75.)
+// Cores no âmbar do site (--amber #F5A524; o núcleo é o mesmo tom clareado). O exemplo usava lilás #ecc7ff/#ad6dff.
 const PADRAO = {
-  cor: "#ecc7ff", brilhoCor: "#ad6dff", fios: 4, curva: 0.6, estalo: 1.5, arcos: 1, velocidade: 2.5, interativo: true,
-  intensidade: 1, brilho: 1, espessura: 1.5, cintilar: 0.6, cursorIntensidade: 0.75, cursorRaio: 100, margem: 24,
+  cor: "#FBD79D", brilhoCor: "#F5A524", fios: 4, curva: 0.6, estalo: 1.1, arcos: 0.6, velocidade: 1.8, interativo: true,
+  intensidade: 0.85, brilho: 0.85, espessura: 1.5, cintilar: 0.35, cursorIntensidade: 0.6, cursorRaio: 100, margem: 24,
 };
 const RASTER = 256, MAX_ARCOS = 5, INF = 1e20, PERIODO = 4096;
 
@@ -134,7 +137,7 @@ void main() {
   }
 
   // Ganho menor no fundo escuro: num logotipo pequeno os fios ficam juntos e a luz somada estouraria em branco.
-  float ganho = uIntens * uRespira * (1.0 + 0.45 * calor) * mix(0.95, 1.4, uTinta);
+  float ganho = uIntens * uRespira * (1.0 + 0.45 * calor) * mix(0.82, 1.4, uTinta);
   luz *= uPresenca; energia *= uPresenca;
   float alfa = 1.0 - exp(-energia * ganho);
   // Fundo escuro: luz somada (vira branco no centro). Fundo claro ("tinta"): cor sólida do traço.

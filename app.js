@@ -540,7 +540,11 @@ function abrirBoasVindas() {
   addEventListener("resize", ajustar);
   setTimeout(() => bv.classList.add("sai"), 6000);
   setTimeout(() => { bv.hidden = true; $("login-estatico").classList.add("on"); logoEletrico($("login-estatico").querySelector(".emblema-heroi"), { margem: 34 }); }, 8000);
-  logoEletrico(document.querySelector(".login-mast .emblema"), { margem: 18, arcos: 0.6 });
+  // Emblema pequeno (34 px): efeito bem mais leve, senão os fios se juntam num borrão de luz.
+  logoEletrico(document.querySelector(".login-mast .emblema"), {
+    margem: 14, fios: 2, espessura: 0.9, estalo: 0.6, arcos: 0, velocidade: 1.2,
+    intensidade: 0.45, brilho: 0.4, cintilar: 0.15, cursorIntensidade: 0.3,
+  });
   document.querySelectorAll(".check-l").forEach((l, i) => setTimeout(() => l.classList.add("on"), 400 + 500 * i));
   animarEntrada([...$("form-login").children].filter((el) => el.getClientRects().length));
 }
