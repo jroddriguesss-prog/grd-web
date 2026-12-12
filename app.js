@@ -229,7 +229,11 @@ const ICONES = {
   export: '<path d="M3 12v9h18v-9"/><path d="M12 16V3"/><path d="M7 8l5-5 5 5"/>',
   history: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/>',
   backup: '<rect x="3" y="7" width="18" height="14" rx="1"/><path d="M3 7l4-4h10l4 4"/><path d="M9 13h6"/>',
-  settings: '<circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/><path d="M19 12h3M2 12h3M12 2v3M12 19v3M17 7l2-2M5 19l2-2M17 17l2 2M5 5l2 2"/>',
+  // Engrenagem de verdade (com dentes): o desenho antigo, círculo com raios, era quase igual ao sol do tema.
+  settings: '<path d="M18.82 10.43 21.41 10.68V13.32L18.82 13.57 17.94 15.71 19.59 17.72 17.72 19.59 15.71 17.94 13.57 18.82 13.32 21.41H10.68L10.43 18.82 8.29 17.94 6.28 19.59 4.41 17.72 6.06 15.71 5.18 13.57 2.59 13.32V10.68L5.18 10.43 6.06 8.29 4.41 6.28 6.28 4.41 8.29 6.06 10.43 5.18 10.68 2.59H13.32L13.57 5.18 15.71 6.06 17.72 4.41 19.59 6.28 17.94 8.29Z"/><circle cx="12" cy="12" r="3"/>',
+  casa: '<path d="M3 11.2 12 3.6l9 7.6"/><path d="M5.5 9.2v11.3h13V9.2"/><path d="M10 20.5v-6h4v6"/>',
+  usuario: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  sino: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.8 2H4.2z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M7 12l3 3 7-7"/>',
   cross: '<circle cx="12" cy="12" r="9"/><path d="M8 8l8 8M16 8l-8 8"/>',
   database: '<ellipse cx="12" cy="6" rx="9" ry="3"/><path d="M3 6v12M21 6v12"/><path d="M3 15c0 1.7 4 3 9 3s9-1.3 9-3"/><path d="M3 18c0 1.7 4 3 9 3s9-1.3 9-3"/>',
@@ -348,7 +352,7 @@ function alternarMenu() { navPref.recolhida = !navPref.recolhida; gravarNav(); a
 let revelarAtivo = false;   // irPara liga: o próximo montarNav rola o menu até a área aberta
 function montarNav() {
   const fechados = new Set(navPref.recolhida ? [] : navPref.fechados);
-  $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início" title="Início">${ico("dashboard")}<span class="rot">Início</span></button>` +
+  $("nav").innerHTML = `<button class="nav-item${atual === "Início" ? " ativo" : ""}" data-area="Início" title="Início">${ico("casa")}<span class="rot">Início</span></button>` +
     SECOES.map(([s, nomes]) => {
       const fechado = fechados.has(s), comAberta = nomes.includes(atual);
       return `<button class="nav-secao${fechado ? " fechada" : ""}${fechado && comAberta ? " com-aberta" : ""}" data-secao="${esc(s)}" aria-expanded="${!fechado}" title="${esc(s)}: ${navPref.recolhida ? "expandir o menu" : fechado && comAberta ? `a área aberta (${esc(atual)}) está neste grupo; clique para expandir` : "recolher ou expandir este grupo"}">${SETA_NAV}<span class="rot">${esc(s)}${fechado && comAberta ? " •" : ""}</span></button>`
@@ -615,7 +619,7 @@ function contarSenha() {
 function mostrarApp() {
   $("tela-login").hidden = true;
   $("tela-app").hidden = false;
-  $("btn-conta").innerHTML = ico("settings") + '<span class="rot-conta">Conta</span>';
+  $("btn-conta").innerHTML = ico("usuario") + '<span class="rot-conta">Conta</span>';   // a engrenagem fica só para Configurações
   $("btn-conta").setAttribute("aria-label", `Conta: ${sessao.usuario} • ${sessao.papel}`);
   $("btn-conta").className = "btn";
   $("btn-conta").title = `${sessao.usuario} • ${sessao.papel}`;
@@ -2257,7 +2261,7 @@ function desenharSino() {
   b.hidden = !souAdmin();
   const n = alertasAtuais.length, erro = alertasAtuais.some((a) => a.nivel === "erro");
   b.classList.toggle("tem", n > 0); b.classList.toggle("erro", erro);
-  b.innerHTML = ico("alert") + (n ? `<span class="alerta-num">${n}</span>` : "");
+  b.innerHTML = ico("sino") + (n ? `<span class="alerta-num">${n}</span>` : "");   // sino: o triângulo é o ícone de Pendências
   b.title = n ? `${n} alerta(s): ${alertasAtuais.map((a) => a.titulo).join(" • ")}` : "Sem alertas no sistema";
 }
 let alertasIniciados = false;
@@ -3010,10 +3014,11 @@ async function funcaoUsuarios(corpo) {
   if (!r.ok) throw new Error(d.erro || "Função de usuários indisponível (HTTP " + r.status + ").");
   return d;
 }
-function desenharConfiguracoes(opcoes = {}) {
+// destino: { aba } (o nome "opcoes" aqui esconderia a função opcoes() das listas de escolha usadas nesta tela).
+function desenharConfiguracoes(destino = {}) {
   const admin = souAdmin();
   const lista = ["Minha conta", ...(admin ? ["Alertas", "Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"];
-  const inicial = lista.includes(opcoes.aba) ? opcoes.aba : "Minha conta";
+  const inicial = lista.includes(destino.aba) ? destino.aba : "Minha conta";
   $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
     ${admin ? secao("Configurações", "Conta, notificações, alertas, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha, notificações e pedidos ao notebook")}
     ${abas(lista, inicial)}
@@ -3093,6 +3098,9 @@ function desenharConfiguracoes(opcoes = {}) {
           if (!s) return;
           try { await funcaoUsuarios({ acao: "senha", id: u.id, senha: s }); aviso("✓ Senha redefinida."); } catch (e) { aviso(e.message); }
         };
+        // O formulário abre embaixo da lista: rola até ele e já deixa o primeiro campo pronto para digitar.
+        $("us-form").scrollIntoView({ block: "nearest", behavior: menosMovimento.matches ? "auto" : "smooth" });
+        ($("us-nome") || $("us-papel")).focus({ preventScroll: true });
       };
       $("us-novo").onclick = () => form(null);
       corpo.querySelectorAll("[data-us]").forEach((b) => (b.onclick = () => form(lista[Number(b.dataset.us)])));
