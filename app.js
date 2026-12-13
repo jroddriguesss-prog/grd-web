@@ -257,6 +257,7 @@ const ICONES = {
   equipe: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14.5a5 5 0 0 1 4.5 5"/>',
   limpar: '<path d="M9 20.5h11"/><path d="M4.4 14.6l9.2-9.2a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8l-7.5 7.5a2 2 0 0 1-1.4.6H7.6a2 2 0 0 1-1.4-.6l-1.8-1.8a2 2 0 0 1 0-2.5z"/><path d="M9.5 9.5l5 5"/>',
   chat: '<path d="M3.5 5h17v11.5H10.5L5.5 20.5v-4h-2z"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3.6 6.6 12 13l8.4-6.4"/>',
 };
 const ico = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONES[n] || '<rect x="4" y="4" width="16" height="16" rx="1"/>'}</svg>`;
 
@@ -287,7 +288,7 @@ const DESCRICAO = {
   "Rastreabilidade": "Linha do tempo de cada TAG",
   "Visão geral": "Gráficos da situação atual",
   "Auditoria": "Achados técnicos e revisões",
-  "Automações": "Rotinas agendadas do servidor",
+  "Automações": "Agendamentos e rotinas do notebook",
   "Indicadores": "Histórico diário e previsões",
   "Assistente Inteligente": "Perguntas sobre a base",
   "Planejamento": "Atividades, inspeções e metas",
@@ -2282,7 +2283,7 @@ function iniciarAlertas() {
 const TIPOS_NOTIF = [
   ["pedidos", "Meus pedidos ao notebook", "Consolidação e backups concluídos; qualquer pedido recusado, com falha ou expirado.", () => true],
   ["planejamento", "Planejamento", "Atividade para você, atualizações, comentários e menções.", () => disponivel("Planejamento")],
-  ["automacoes", "Automações", "Execução que você colocou na fila terminou (agendadas: só quando não terminam bem).", () => disponivel("Automações")],
+  ["automacoes", "Automações", "Execução que você pediu terminou; agendadas, só quando não terminam bem ou o horário é perdido.", () => disponivel("Automações")],
   ["base", "Base nova publicada", "A cada publicação de dados novos (pode ser várias vezes por dia).", () => true],
   ["alertas", "Alertas do sistema", "Problema novo na central de alertas.", () => souAdmin()],
 ];
@@ -2886,92 +2887,727 @@ function desenharAssistente() {
   sincronizarConversas();   // sobe o que ficou só neste aparelho, sem esperar
 }
 
-// ---------------- Automações (fila e agendamentos do servidor) ----------------
-async function desenharAutomacoes() {
-  carregando("Carregando automações…");
-  let a = null;
-  try { await lerNotebook(); a = await lerEspelho("automacoes"); } catch (e) { aviso(e.message); } finally { carregando(""); }
+// ---------------- Automações (executor próprio do notebook: agendamentos, e-mails programados, fila e histórico) ----------------
+// Quem roda é o notebook (tarefa "GRD Automacoes Nuvem", sem o programa servidor). A ponte traz a fotografia
+// (espelho "automacoes", versão 2) e o sinal de vida do executor (espelho "servidor", a cada 30 s). Destinatários
+// e textos dos e-mails programados vêm só para administradores (espelho "automacoes_email", área Configurações).
+const COR_EXEC = { "CONCLUÍDA": COR.green, "ATENÇÃO": COR.gold, FALHA: COR.red, PERDIDA: COR.red, INTERROMPIDA: COR.red, BLOQUEADA: COR.red,
+  CANCELADA: COR.muted, "NA FILA": COR.blue, AGUARDANDO: COR.gold, EXECUTANDO: COR.blue };
+const COR_ETAPA = { OK: COR.green, "ATENÇÃO": COR.gold, FALHA: COR.red, PULADA: COR.muted };
+const AU_ATIVOS = ["NA FILA", "AGUARDANDO", "EXECUTANDO"], AU_PROBLEMAS = ["FALHA", "PERDIDA", "INTERROMPIDA", "BLOQUEADA", "ATENÇÃO"];
+const DIAS_AU = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
+const AU_EMAIL = "Enviar e-mail";
+const au = { a: null, emails: null, aba: "rotinas", filtro: "todas", plano: 0, sel: 0, form: null, painel: false, timer: 0, foco: null };
+
+// Horários do notebook vêm no horário local dele ("AAAA-MM-DD HH:MM:SS") e são mostrados assim, como nos
+// agendamentos. A diferença para o relógio deste aparelho (outro fuso) sai do próprio painel: ele foi enviado
+// às _em (instante) com o relógio do notebook em clock. Arredondada a 15 min.
+let auFuso = 0;
+const auAgora = () => new Date(Date.now() - auFuso);
+const auDoInstante = (iso) => (iso ? new Date(Date.parse(iso) - auFuso) : null);
+const auData = (s) => (s instanceof Date ? s : s ? new Date(String(s).replace(" ", "T")) : null);
+function auQuando(s) {
+  const d = auData(s);
+  if (!d || isNaN(d)) return "—";
+  const hh = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const hoje = auAgora(); hoje.setHours(0, 0, 0, 0);
+  const dia = Math.round((new Date(d).setHours(0, 0, 0, 0) - hoje) / 864e5);
+  if (dia === 0) return "hoje " + hh;
+  if (dia === 1) return "amanhã " + hh;
+  if (dia === -1) return "ontem " + hh;
+  return d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" }).replace(".", "") + " " + hh;
+}
+function auDur(seg) {
+  if (seg == null || !isFinite(seg) || seg < 0) return "—";
+  seg = Math.round(seg);
+  if (seg < 60) return seg + " s";
+  if (seg < 3600) return Math.floor(seg / 60) + " min" + (seg % 60 ? " " + (seg % 60) + " s" : "");
+  return Math.floor(seg / 3600) + " h " + String(Math.floor((seg % 3600) / 60)).padStart(2, "0") + " min";
+}
+const auJanela = (m) => (m < 60 ? m + " min" : m / 60 + " h");
+const auPill = (estado, vivo = false, cor = null) => `<span class="au-pill${vivo ? " vivo" : ""}" style="--c:${cor || COR_EXEC[estado] || COR.muted}">${esc(estado)}</span>`;
+// Próximos horários de um agendamento (mesma regra do notebook), para a prévia do formulário.
+function auProximos(horarios, dias, n = 3) {
+  const out = [], agora = auAgora();
+  for (let k = 0; k < 9 && out.length < n; k++) {
+    const d = new Date(agora); d.setDate(d.getDate() + k);
+    if (!dias.includes((d.getDay() + 6) % 7)) continue;
+    for (const h of [...horarios].sort()) {
+      const t = new Date(d); t.setHours(Number(h.slice(0, 2)), Number(h.slice(3)), 0, 0);
+      if (t > agora && out.length < n) out.push(t);
+    }
+  }
+  return out;
+}
+// Sinal do executor: parado depois de 3 min sem sinal (a ponte renova a cada 30 s).
+function auExecutor() {
+  const s = notebook?.executor;
+  if (!notebookOnline()) return { cor: COR.muted, txt: "Sem informação", extra: "o notebook está sem sinal" };
+  if (!s?.visto_em) return { cor: COR.red, txt: "Parado", extra: "ainda não deu sinal de vida" };
+  const seg = (Date.now() - Date.parse(s.visto_em)) / 1000;
+  if (seg > 180) return { cor: COR.red, txt: "Parado", extra: "sem sinal desde " + auQuando(auDoInstante(s.visto_em)) };
+  return { cor: COR.green, txt: "Ativo", extra: s.execucao ? `executando nº ${s.execucao}${s.etapa ? " • " + s.etapa : ""}` : `livre • sinal há ${auDur(Math.max(0, seg))}`, s };
+}
+function auRotinaTexto(a, nome) {
+  const c = (a.catalogo || []).find((x) => x.nome === nome);
+  if (!c) return "";
+  // limites em segundos, por etapa; a etapa que passa do limite é encerrada e conta como falha
+  const lim = c.etapas.filter((e) => a.limites?.[e]).map((e) => (c.etapas.length > 1 ? `${e} ${auDur(a.limites[e])}` : auDur(a.limites[e])));
+  return `${c.descricao} Etapas: ${c.etapas.join(" → ")}.` + (lim.length ? ` Tempo limite: ${lim.join(", ")}.` : "")
+    + (c.so_admin ? " Só administrador." : "");
+}
+// Rotinas que se agendam e executam na aba Rotinas (o e-mail precisa do e-mail programado: destinatários e textos).
+const auRotinasLivres = (a) => (a.catalogo || []).filter((c) => !c.precisa_plano && c.nome !== AU_EMAIL);
+
+// ---- E-mail programado: a mesma montagem do notebook (email_automacao.py), para a prévia do formulário.
+const EM_DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"];
+const EM_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+const emEsc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
+const emN = (v) => (Number.isInteger(v) ? String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ".") : String(v));
+const em2 = (n) => String(n).padStart(2, "0");
+const emHora = (d) => em2(d.getHours()) + ":" + em2(d.getMinutes());
+const emDia = (d) => em2(d.getDate()) + "/" + em2(d.getMonth() + 1) + "/" + d.getFullYear();
+const emSaudacao = (d) => (d.getHours() >= 5 && d.getHours() < 12 ? "Bom dia" : d.getHours() >= 12 && d.getHours() < 18 ? "Boa tarde" : "Boa noite");
+const emTurno = (d) => (d.getHours() >= 5 && d.getHours() < 12 ? "manhã" : d.getHours() >= 12 && d.getHours() < 18 ? "tarde" : "noite");
+const emQuando = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(v || "")); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : String(v || "—"); };
+const emTitulo = (s) => (s === s.toUpperCase() && s !== s.toLowerCase() ? s.toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (m, x, y) => x + y.toUpperCase()) : s);
+const emPreencher = (modelo, vals) => modelo.replace(/\{([\p{L}\p{N}_]+)\}/gu, (m, k) => (Object.prototype.hasOwnProperty.call(vals, k) ? String(vals[k]) : m));
+function emHorarioDoTexto(horarios, programado, envio) {
+  if (programado) return emHora(programado);
+  const agora = emHora(envio), antes = [...horarios].sort().filter((h) => h <= agora);
+  return antes.length ? antes[antes.length - 1] : "";
+}
+function emValores(resumo, envio, programado) {
+  const ref = programado || envio, r = resumo || {}, n = (k) => emN(r[k] ?? "—");
+  return { saudacao: emSaudacao(envio), turno: emTurno(ref), data: emDia(envio), hora: emHora(ref), dia_semana: EM_DIAS[(envio.getDay() + 6) % 7],
+    documentos: n("documentos"), aprovados: n("aprovados"), reprovados: n("reprovados"), analise: n("analise"), revisar: n("revisar"),
+    situacao: String(r.situacao || "—"), consolidacao: emQuando(r.consolidacao) };
+}
+function emMontar(cfg, horarios, resumo, envio, programado, { aviso = "", notaPlanilha = "", teste = false } = {}) {
+  const hhmm = emHorarioDoTexto(horarios, programado, envio), v = (cfg.por_horario || {})[hhmm] || {};
+  const vals = emValores(resumo, envio, programado), hora = emHora(envio);
+  const assunto = (teste ? "[TESTE] " : "") + (aviso ? "[ATENÇÃO] " : "") + emPreencher(v.assunto || cfg.assunto, vals);
+  const p = ['<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#14212E;line-height:1.45">'];
+  if (teste) p.push('<p style="background:#E8F1FB;border-left:4px solid #1D4ED8;padding:8px 12px">Mensagem de <b>teste</b>, '
+    + "enviada só para a conta do Outlook do notebook. Os destinatários não receberam.</p>");
+  if (aviso) p.push(`<p style="background:#FFF4E0;border-left:4px solid #D97706;padding:8px 12px"><b>Atenção:</b> ${emEsc(aviso)}</p>`);
+  p.push("<p>" + emEsc(emPreencher(v.texto || cfg.texto, vals)).replace(/\n/g, "<br>") + "</p>");
+  if (cfg.resumo && resumo && Object.keys(resumo).length) {
+    const td = 'style="padding:4px 12px;border-bottom:1px solid #E3E8EF"';
+    const th = 'style="padding:6px 12px;background:#F4F7FA;text-align:left;border-bottom:1px solid #D5DCE5"';
+    const linhas = [["Situação da consolidação", vals.situacao], ["Última consolidação", vals.consolidacao],
+      ["Documentos (última GRD por taxonomia)", vals.documentos], ["Aprovados", vals.aprovados], ["Reprovados", vals.reprovados],
+      ["Em análise", vals.analise], ["Revisar", vals.revisar]];
+    p.push(`<table style="border-collapse:collapse;margin:8px 0 4px 0;font-size:13px"><tr><th ${th} colspan="2">Resumo automático • ${vals.data} ${hora}</th></tr>`
+      + linhas.map(([x, y]) => `<tr><td ${td}>${emEsc(x)}</td><td ${td}><b>${emEsc(y)}</b></td></tr>`).join("") + "</table>");
+    const disc = resumo.disciplinas || {};
+    if (Object.keys(disc).length) {
+      p.push(`<table style="border-collapse:collapse;margin:6px 0;font-size:13px"><tr><th ${th}>Disciplina</th><th ${th}>Aprovados</th>`
+        + `<th ${th}>Reprovados</th><th ${th}>Em análise</th><th ${th}>Revisar</th><th ${th}>% aprovado</th></tr>`);
+      for (const [nome, c] of Object.entries(disc)) {
+        const total = Object.values(c).reduce((s, x) => s + x, 0), ok = c.APROVADO || 0;
+        p.push(`<tr><td ${td}>${emEsc(emTitulo(nome))}</td>` + ["APROVADO", "REPROVADO", "EM ANÁLISE", "REVISAR"].map((k) => `<td ${td}>${emN(c[k] || 0)}</td>`).join("")
+          + `<td ${td}><b>${total ? Math.floor(100 * ok / total + 0.5) : 0}%</b></td></tr>`);
+      }
+      p.push("</table>");
+    }
+  }
+  if (notaPlanilha) p.push(`<p style="color:#5B6B7C;font-size:12px">${emEsc(notaPlanilha)}</p>`);
+  p.push(`<p style="color:#8494A7;font-size:11px;border-top:1px solid #E3E8EF;padding-top:6px">Mensagem automática do Centro de Controle GRD • ${vals.data} ${hora}. `
+    + "Para deixar de receber, fale com o responsável pelo controle.</p></div>");
+  return [assunto, p.join("")];
+}
+// Números da base publicada (os mesmos do Início), para a prévia; no envio o notebook lê os da hora.
+function emResumoSite() {
+  if (!base) return {};
+  const t = base.totals || {}, st = base.status_counts || {};
+  return { situacao: base.last_summary?.["Situação"] || "—", consolidacao: base.last_run || "—", documentos: Number(t.documents || 0),
+    aprovados: st["APROVADO"] || 0, reprovados: st["REPROVADO"] || 0, analise: st["EM ANÁLISE"] || 0, revisar: st["REVISAR"] || 0,
+    disciplinas: base.status_by_folder || {} };
+}
+// Endereços separados por ; , espaço ou linha (mesma regra do notebook).
+function emLista(txt) {
+  const lista = [], vistos = new Set(), ruins = [];
+  for (let v of String(txt || "").split(/[;,\s]+/)) {
+    v = v.trim().replace(/^[<>]+|[<>]+$/g, "").trim();
+    if (!v) continue;
+    if (v.length > 254 || !EM_RE.test(v)) { ruins.push(v); continue; }
+    if (!vistos.has(v.toLowerCase())) { vistos.add(v.toLowerCase()); lista.push(v); }
+  }
+  return { lista, ruins };
+}
+
+function agendarAu() {
+  clearTimeout(au.timer);
+  au.timer = setTimeout(() => {
+    if (atual !== "Automações") return;
+    if (document.hidden) agendarAu(); else desenharAutomacoes(true);
+  }, 15000);
+}
+
+async function desenharAutomacoes(silencioso = false) {
+  clearTimeout(au.timer);
+  if (!silencioso) { au.form = null; au.painel = false; carregando("Carregando automações…"); }
+  let a = null, falhou = false;
+  const admin = sessao.papel === "Administrador";
+  try {
+    await lerNotebook();
+    const [x, emails] = await Promise.all([lerEspelho("automacoes"), admin ? lerEspelho("automacoes_email").catch(() => null) : null]);
+    a = x; au.emails = emails;
+  } catch (e) { falhou = true; if (!silencioso) aviso(e.message); } finally { if (!silencioso) carregando(""); }
   if (atual !== "Automações") return;
-  if (!a) { $("conteudo").innerHTML = semEspelho("Automações", "Rotinas agendadas no servidor", "O painel de automações"); ligarConteudo(); return; }
-  const gestor = ["Administrador", "Supervisor"].includes(sessao.papel);
-  const rotinas = Object.keys(a.rotinas || {}).filter((r) => !/e-mail/i.test(r));
-  const mail = a.mail?.config || {};
-  const COR_JOB = { "CONCLUÍDA": COR.green, "ATENÇÃO": COR.gold, FALHA: COR.red, INTERROMPIDA: COR.muted, CANCELADA: COR.muted, BLOQUEADA: COR.red, "NA FILA": COR.gold, EXECUTANDO: COR.blue };
-  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
-    ${secao("Automações", "Rotinas agendadas e fila do servidor • quem executa é o servidor do notebook", recarregarBtn)}
-    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${seloNotebook()}<span class="esp"></span><span class="mudo">Cópia de ${quandoLocal(a._em)} • relógio do servidor ${esc(a.clock)}</span></div>
-    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${(a.checks || []).map(([t, s]) => `<span style="color:${s === "OK" ? COR.green : COR.gold}">● ${esc(t)}: ${esc(s)}</span>`).join("")}</div>
-    ${gestor ? "" : '<div class="mudo">Seu perfil permite apenas acompanhar as automações.</div>'}
-    <div class="grade-3">
-      <div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Executar agora</h3>
-        <label>Rotina<select id="au-rotina">${opcoes(rotinas)}</select></label>
-        <div class="mudo" id="au-etapas"></div>
-        <div><button class="btn primario" id="au-exec" ${gestor ? "" : "disabled"}>${ico("zap")}Colocar na fila</button></div></div>
-      <div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Agendamento</h3>
-        <input type="hidden" id="au-id" value="0"><input type="hidden" id="au-rev" value="0">
-        <label>Nome<input id="au-nome" maxlength="80" placeholder="Ex.: Consolidação diária"></label>
-        <label>Rotina<select id="au-prot">${opcoes(rotinas)}</select></label>
-        <div class="linha"><label>Horário<input id="au-hora" type="time" value="07:30"></label><label>Frequência<select id="au-modo">${opcoes(a.modos || [])}</select></label></div>
-        <label class="chk"><input type="checkbox" id="au-ativo" checked> Ativo</label>
-        <div class="linha"><button class="btn primario" id="au-salvar" ${gestor ? "" : "disabled"}>Salvar agendamento</button><button class="btn" id="au-limpar">Novo</button></div></div>
-      <div class="superficie bloco" style="min-height:0;gap:6px"><h3 class="sec">Envio da planilha de controle por e-mail</h3>
-        <div class="mudo">${esc(a.mail?.next || "")}</div>
-        <div>${mail.enabled ? `<b style="color:${COR.green}">Ativo</b>` : `<b style="color:${COR.muted}">Desativado</b>`} • ${esc((mail.times || []).join(", "))} • ${esc(mail.mode || "")}</div>
-        <div class="mudo">Para: ${esc((mail.to || []).join("; ") || "—")}</div>
-        ${mail.error ? `<div style="color:${COR.red}">${esc(mail.error)}</div>` : ""}
-        <div class="linha"><button class="btn" id="au-mail" ${gestor ? "" : "disabled"}>Configurar envio</button><button class="btn" id="au-teste" ${gestor ? "" : "disabled"}>Enviar e-mail de teste</button></div></div>
+  // Atualização automática: não mexe na tela enquanto alguém preenche um formulário, nem sem resposta da nuvem.
+  if (silencioso && (falhou || au.form || au.painel)) { agendarAu(); return; }
+  if (!a) { $("conteudo").innerHTML = semEspelho("Automações", "Rotinas que o notebook roda sozinho", "O painel de automações"); ligarConteudo(); return; }
+  if (a.versao !== 2) {
+    $("conteudo").innerHTML = `<div class="pagina">${secao("Automações", "Rotinas que o notebook roda sozinho", recarregarBtn)}<div class="superficie mudo">
+      O notebook ainda está enviando o painel antigo. A ponte troca para o novo sozinha em até 15 minutos; recarregue depois.<br><br>${seloNotebook()}</div></div>`;
+    ligarConteudo(); agendarAu(); return;
+  }
+  pintarAutomacoes(a, silencioso);
+}
+
+function pintarAutomacoes(a, manterRolagem) {
+  au.a = a;
+  const relogio = auData(a.clock), enviado = Date.parse(a._em);
+  auFuso = relogio && !isNaN(relogio) && enviado ? Math.round((enviado - relogio) / 9e5) * 9e5 : 0;
+  const rolagem = $("conteudo").scrollTop;
+  const gestor = ["Administrador", "Supervisor"].includes(sessao.papel), admin = sessao.papel === "Administrador";
+  const r = a.resumo || {}, ex = auExecutor();
+  const prox = (a.proximas || [])[0], prox24 = (a.proximas || []).filter((p) => auData(p.quando) - auAgora() < 864e5).length;
+  const total30 = (r.concluidas_30d || 0) + (r.problemas_30d || 0), taxa = r.taxa_30d == null ? null : r.taxa_30d * 100;
+  const corTaxa = taxa == null ? COR.muted : taxa >= 95 ? COR.green : taxa >= 80 ? COR.gold : COR.red;
+  const probs = (r.falhas_7d || 0) + (r.perdidas_7d || 0);
+  const proxTxt = prox ? auQuando(prox.quando) : "";
+  const emails = (a.planos || []).filter((p) => p.tipo === "email");
+  if (au.aba === "emails" && !a.email) au.aba = "rotinas";
+  $("conteudo").innerHTML = `<div class="pagina au" style="gap:8px">
+    ${secao("Automações", "Rotinas e e-mails que o notebook roda sozinho: agendamentos, fila e histórico", `<button class="btn" id="au-recarregar">${ico("refresh")}Recarregar</button>`)}
+    <div class="superficie linha" style="flex-wrap:wrap;gap:12px">${seloNotebook()}<span class="esp"></span><span class="mudo">Painel de ${esc(auQuando(auDoInstante(a._em)))} (horário do notebook) • atualiza sozinho a cada 15 s</span></div>
+    <div class="grade-cartoes">
+      ${cartao("Executor de automações", "zap", ex.cor, ex.txt, "", "", false, `<div class="au-sub">${esc(ex.extra)}</div>`)}
+      ${cartao("Próxima execução", "history", prox ? COR.blue : COR.muted, prox ? esc(proxTxt.slice(-5)) : "—", prox ? esc(proxTxt.slice(0, -6)) : "", "", false,
+        `<div class="au-sub">${prox ? esc(prox.nome) + " • " : "nenhum agendamento ativo • "}${prox24} nas próximas 24 h</div>`)}
+      ${cartao("Fila agora", "fila", r.fila || r.executando ? COR.blue : COR.muted, fmt(r.fila || 0), "esperando", "", false,
+        `<div class="au-sub">${r.executando ? "1 executando" : "nada executando"} • ${fmt(r.ativos || 0)} agendamento(s) ativo(s)</div>`)}
+      ${cartao("Sucesso em 30 dias", "check", corTaxa, taxa == null ? "—" : taxa.toFixed(taxa >= 99.95 || taxa === 0 ? 0 : 1).replace(".", ",") + "%", "", "", false,
+        `<div class="au-sub">${total30 ? `${fmt(r.concluidas_30d)} de ${fmt(total30)} terminaram bem` : "ainda sem execuções"}</div>`)}
+      ${cartao("Problemas em 7 dias", "alert", probs ? COR.red : COR.green, fmt(probs), "", "", false,
+        `<div class="au-sub">${fmt(r.falhas_7d)} falha(s) • ${fmt(r.perdidas_7d)} horário(s) perdido(s)${probs ? ' • <a href="#" class="au-link" id="au-ver-prob">ver quais</a>' : ""}</div>`)}
     </div>
-    <div id="au-form-mail"></div>
-    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Agendamentos</h3><div class="tabela-caixa"><table><thead><tr><th>Nome</th><th>Rotina</th><th>Horário</th><th>Frequência</th><th>Situação</th><th>Responsável</th><th></th></tr></thead><tbody>
-      ${(a.plans || []).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.routine)}</td><td>${esc(p.hhmm)}</td><td>${esc(p.mode)}</td><td>${p.enabled ? "Ativo" : "Pausado"}</td><td>${esc(p.owner)}</td><td>${gestor ? `<button class="btn" data-plano="${p.id}">Editar</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="7" class="mudo">Nenhum agendamento.</td></tr>'}</tbody></table></div></div>
-    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Execuções (últimas 150)</h3><div class="tabela-caixa" style="max-height:420px"><table><thead><tr><th>Nº</th><th>Rotina</th><th>Origem</th><th>Situação</th><th>Na fila</th><th>Fim</th><th>Responsável</th><th></th></tr></thead><tbody>
-      ${(a.jobs || []).map((j) => `<tr data-job="${j.id}" class="clic"><td>${j.id}</td><td>${esc(j.routine)}</td><td>${esc(j.trigger)}</td><td style="color:${COR_JOB[j.status] || "inherit"}">${esc(j.status)}</td><td>${esc(j.queued)}</td><td>${esc(j.finished || "")}</td><td>${esc(j.owner)}</td><td>${gestor && j.status === "NA FILA" ? `<button class="btn" data-cancelar="${j.id}">Cancelar</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="8" class="mudo">Sem execuções.</td></tr>'}</tbody></table></div>
-      <pre class="detalhe" id="au-det">Clique numa execução para ver as etapas e o registro.</pre></div></div>`;
+    ${r.executando ? auAndamento(a, r.executando) : ""}
+    ${a.email ? `<div class="abas au-abas" role="tablist">
+      <button class="aba-btn${au.aba === "rotinas" ? " on" : ""}" data-aba-au="rotinas" role="tab" aria-selected="${au.aba === "rotinas"}">${ico("zap")}Rotinas e execuções</button>
+      <button class="aba-btn${au.aba === "emails" ? " on" : ""}" data-aba-au="emails" role="tab" aria-selected="${au.aba === "emails"}">${ico("mail")}E-mails programados${emails.length ? ` <span class="au-cont">${emails.length}</span>` : ""}</button></div>` : ""}
+    ${au.aba === "emails" ? auEmailsHtml(a, emails, admin) : auRotinasHtml(a, gestor, admin, ex)}
+  </div>`;
   ligarConteudo();
-  const etapas = () => ($("au-etapas").textContent = "Etapas: " + (a.rotinas[$("au-rotina").value] || []).join(" → "));
-  $("au-rotina").onchange = etapas; etapas();
-  const recarrega = () => desenharAutomacoes();
-  $("au-exec").onclick = () => { const r = $("au-rotina").value; if (confirm(`Colocar "${r}" na fila do servidor agora?`)) pedir("auto_executar", { routine: r, request: reqId() }, "Executar: " + r, recarrega); };
-  $("au-limpar").onclick = () => { $("au-id").value = 0; $("au-rev").value = 0; $("au-nome").value = ""; $("au-ativo").checked = true; };
-  $("conteudo").querySelectorAll("[data-plano]").forEach((b) => (b.onclick = () => {
-    const p = a.plans.find((x) => x.id === Number(b.dataset.plano));
-    $("au-id").value = p.id; $("au-rev").value = p.revision; $("au-nome").value = p.name; $("au-prot").value = p.routine; $("au-hora").value = p.hhmm; $("au-modo").value = p.mode; $("au-ativo").checked = !!p.enabled;
-  }));
-  $("au-salvar").onclick = () => {
-    const body = { id: Number($("au-id").value), revision: Number($("au-rev").value), name: $("au-nome").value.trim(), routine: $("au-prot").value, hhmm: $("au-hora").value, mode: $("au-modo").value, enabled: $("au-ativo").checked };
-    if (!body.name) { aviso("Informe o nome do agendamento."); return; }
-    pedir("auto_plano", body, "Salvar agendamento: " + body.name, recarrega);
+  if (manterRolagem) $("conteudo").scrollTop = rolagem;
+  ligarAutomacoes(a, gestor, admin);
+  agendarAu();
+}
+
+function auRotinasHtml(a, gestor, admin, ex) {
+  const planos = (a.planos || []).filter((p) => p.tipo !== "email");
+  return `<div class="superficie bloco" style="min-height:0">
+      <div class="linha" style="gap:8px;flex-wrap:wrap"><h3 class="sec">Agendamentos</h3><span class="esp"></span>
+        ${gestor ? `<button class="btn" id="au-rodar">${ico("zap")}Executar uma rotina agora</button><button class="btn primario" id="au-novo">+ Novo agendamento</button>` : ""}</div>
+      ${gestor ? "" : '<div class="mudo">Seu perfil permite acompanhar as automações; agendar e executar é de administradores e supervisores com a área Automações.</div>'}
+      <div id="au-painel"></div>
+      <div class="tabela-caixa" style="min-height:0"><table class="au-planos"><thead><tr><th>Agendamento</th><th>Quando</th><th>Próxima</th><th>Último resultado</th><th></th></tr></thead><tbody>
+        ${planos.map((p) => auLinhaPlano(p, gestor, admin)).join("") || `<tr><td colspan="5" class="mudo">Nenhum agendamento. ${gestor ? "Crie um em “+ Novo agendamento”." : ""}</td></tr>`}</tbody></table></div></div>
+    <div class="superficie bloco" style="min-height:0" id="au-execucoes">${auExecucoesHtml(a, gestor, admin)}</div>
+    <div class="superficie bloco" style="min-height:0"><h3 class="sec">Tudo o que roda sozinho no notebook</h3>
+      <div class="tabela-caixa" style="min-height:0"><table class="au-ajusta"><thead><tr><th>Rotina</th><th>Quando roda</th><th>Situação</th><th>Última vez</th><th>Próxima</th></tr></thead><tbody>
+        ${auSistema(a, ex)}</tbody></table></div>
+      <div class="au-checks"><span class="mudo">Pastas e arquivos que as rotinas usam:</span>${(a.checks || []).map(([t, s]) => `<span style="color:${s === "OK" ? COR.green : COR.gold}">● ${esc(t)}${s === "OK" ? "" : ": sem acesso"}</span>`).join("")}</div>
+      <div class="mudo">Tudo depende do notebook ligado, conectado à rede da empresa e com o usuário logado. Se algo parar, os administradores recebem um alerta.</div></div>`;
+}
+
+function auEmailsHtml(a, emails, admin) {
+  const pl = a.email.planilha || {};
+  const planilha = !pl.configurada ? `<span style="color:${COR.gold}">● Planilha de controle não configurada no notebook: e-mails com anexo não saem</span>`
+    : !pl.existe ? `<span style="color:${COR.gold}">● Planilha de controle ${esc(pl.nome)} não encontrada agora (rede ou VPN?)</span>`
+    : `<span>● Planilha de controle: <b>${esc(pl.nome)}</b>, gravada ${esc(auQuando(pl.gravada_em))}</span>`;
+  return `<div class="superficie bloco" style="min-height:0">
+      <div class="linha" style="gap:8px;flex-wrap:wrap"><h3 class="sec">E-mails programados</h3><span class="esp"></span>
+        ${admin ? `<button class="btn primario" id="au-novo-email">+ Novo e-mail programado</button>` : ""}</div>
+      <div class="au-checks"><span style="color:${COR.green}">● Saem pela conta do Outlook do notebook, sem senha</span>${planilha}</div>
+      <div class="mudo">${admin ? "Cada e-mail tem seus destinatários, horários e um texto que pode mudar conforme o horário: por exemplo, “turno da manhã” às 08:00 e “turno da tarde” às 15:00."
+        : "Destinatários e textos aparecem só para administradores; aqui você acompanha os horários e os envios."}</div>
+      <div id="au-painel"></div>
+      <div class="tabela-caixa" style="min-height:0"><table class="au-planos au-ajusta au-planos-email"><thead><tr><th>E-mail</th><th>Quando</th><th>Próximo envio</th><th>Último envio</th><th></th></tr></thead><tbody>
+        ${emails.map((p) => auLinhaEmail(p, admin)).join("") || `<tr><td colspan="5" class="mudo">Nenhum e-mail programado.${admin ? " Crie um em “+ Novo e-mail programado”." : ""}</td></tr>`}</tbody></table></div></div>
+    <div class="superficie bloco" style="min-height:0" id="au-execucoes">${auExecucoesHtml(a, admin, admin)}</div>`;
+}
+
+function auAndamento(a, x) {
+  const j = (a.execucoes || []).find((e) => e.id === x.id) || {};
+  const ult = {};
+  (j.etapas || []).forEach((e) => (ult[e.nome] = e));
+  const etapas = (a.catalogo || []).find((c) => c.nome === x.rotina)?.etapas || (x.etapa ? [x.etapa] : []);
+  const passos = etapas.map((n) => {
+    const e = ult[n], agora = n === x.etapa && !e;
+    const cor = agora ? COR.blue : e ? COR_ETAPA[e.estado] || COR.muted : COR.muted;
+    return `<span class="au-passo${agora ? " vivo" : ""}" style="--c:${cor}">${agora ? "●" : e ? (e.estado === "FALHA" ? "✗" : "✓") : "○"} ${esc(n)}</span>`;
+  }).join('<span class="au-seta">→</span>');
+  return `<div class="superficie au-vivo"><div class="linha" style="gap:10px;flex-wrap:wrap">${auPill("EXECUTANDO", true)}<b>Execução nº ${x.id} • ${esc(j.plano_nome || x.rotina)}</b>
+      <span class="mudo">começou ${esc(auQuando(x.inicio))} • há ${auDur((auAgora() - auData(x.inicio)) / 1000)} • tentativa ${j.tentativa || 1} de ${j.max_tentativas || 4}</span></div>
+    <div class="au-passos">${passos}</div><div class="mudo">${esc(x.andamento || (x.etapa ? x.etapa + "…" : "Iniciando…"))}</div></div>`;
+}
+
+function auLinhaPlano(p, gestor, admin) {
+  const meu = admin || p.dono === sessao.usuario, u = p.ultimo;
+  const podeRodar = gestor && (admin || !(au.a?.catalogo || []).find((c) => c.nome === p.rotina)?.so_admin);  // backup: só administrador
+  return `<tr data-pl="${p.id}"${p.id === au.plano ? ' class="sel"' : ""} title="Clique para ver só as execuções deste agendamento">
+    <td class="au-quebra"><b>${esc(p.nome)}</b><div class="au-sub">${esc(p.rotina)} • ${esc(p.dono)}</div>${p.nota ? `<div class="au-nota">${esc(p.nota)}</div>` : ""}</td>
+    <td class="au-quebra" data-rotulo="Quando">${esc(p.quando)}<div class="au-sub">tolerância de ${auJanela(p.janela)}</div></td>
+    <td data-rotulo="Próxima">${p.ativo ? esc(auQuando(p.proxima)) : auPill("PAUSADO", false, COR.muted)}</td>
+    <td data-rotulo="Último resultado">${u ? `${auPill(u.estado)}<div class="au-sub">${esc(auQuando(u.fim))}</div>` : '<span class="mudo">ainda não rodou</span>'}</td>
+    <td><div class="au-acoes">
+      ${podeRodar ? `<button class="btn mini" data-pl-exec="${p.id}" title="Colocar na fila agora, fora do horário">Executar</button>` : ""}
+      ${gestor && meu ? `<button class="btn mini" data-pl-ativo="${p.id}">${p.ativo ? "Pausar" : "Retomar"}</button><button class="btn mini" data-pl-editar="${p.id}">Editar</button><button class="btn mini perigo" data-pl-excluir="${p.id}">Excluir</button>` : ""}
+      <button class="btn mini" data-pl-hist="${p.id}" title="Ver só as execuções deste agendamento">Histórico</button></div></td></tr>`;
+}
+
+function auLinhaEmail(p, admin) {
+  const e = p.email || {}, u = p.ultimo, por = e.textos_por_horario || [];
+  const anexo = { nenhum: "sem anexo", planilha: "planilha anexada como está", planilha_atualizada: "planilha atualizada e anexada" }[e.anexo] || "";
+  return `<tr data-pl="${p.id}"${p.id === au.plano ? ' class="sel"' : ""} title="Clique para ver só os envios deste e-mail">
+    <td class="au-quebra"><b>${esc(p.nome)}</b><div class="au-sub">${fmt(e.destinatarios)} destinatário(s)${e.copias ? ` + ${fmt(e.copias)} em cópia` : ""} • ${esc(anexo)}${e.consolidar ? " • consolida antes" : ""}</div>${p.nota ? `<div class="au-nota">${esc(p.nota)}</div>` : ""}</td>
+    <td class="au-quebra" data-rotulo="Quando">${esc(p.quando)}<div class="au-sub">${por.length ? "texto próprio às " + esc(por.join(", ")) : "mesmo texto em todos os horários"} • tolerância de ${auJanela(p.janela)}</div></td>
+    <td data-rotulo="Próximo envio">${p.ativo ? esc(auQuando(p.proxima)) : auPill("PAUSADO", false, COR.muted)}</td>
+    <td data-rotulo="Último envio">${u ? `${auPill(u.estado)}<div class="au-sub">${esc(auQuando(u.fim))}</div>` : '<span class="mudo">ainda não enviou</span>'}</td>
+    <td><div class="au-acoes">
+      ${admin ? `<button class="btn mini" data-em-enviar="${p.id}" title="Enviar agora para os destinatários, fora do horário">Enviar agora</button>
+        <button class="btn mini" data-em-teste="${p.id}" title="Enviar só para a conta do Outlook do notebook">Enviar teste</button>
+        <button class="btn mini" data-pl-ativo="${p.id}">${p.ativo ? "Pausar" : "Retomar"}</button><button class="btn mini" data-em-editar="${p.id}">Editar</button><button class="btn mini perigo" data-pl-excluir="${p.id}">Excluir</button>` : ""}
+      <button class="btn mini" data-pl-hist="${p.id}" title="Ver só os envios deste e-mail">Histórico</button></div></td></tr>`;
+}
+
+function auExecucoesHtml(a, gestor, admin) {
+  const emails = au.aba === "emails";
+  const filtros = [["todas", emails ? "Todos" : "Todas"], ["ativas", "Na fila e em andamento"], ["problemas", "Com problema ou atenção"],
+    ["manuais", emails ? "Pedidos no site e testes" : "Pedidas no site"]];
+  let lista = (a.execucoes || []).filter((j) => (j.rotina === AU_EMAIL) === emails);
+  const plano = au.plano ? (a.planos || []).find((p) => p.id === au.plano) : null;
+  if (au.plano) lista = lista.filter((j) => j.plano === au.plano);
+  if (au.filtro === "ativas") lista = lista.filter((j) => AU_ATIVOS.includes(j.estado));
+  else if (au.filtro === "problemas") lista = lista.filter((j) => AU_PROBLEMAS.includes(j.estado));
+  else if (au.filtro === "manuais") lista = lista.filter((j) => ["Manual", "Teste"].includes(j.origem));
+  const sel = (a.execucoes || []).find((j) => j.id === au.sel);
+  const inicio = (j) => (j.inicio ? auQuando(j.inicio) : j.estado === "PERDIDA" && j.slot ? "horário " + auQuando(j.slot) : j.proxima ? "previsto " + auQuando(j.proxima) : auQuando(j.criada_em));
+  const dur = (j) => (j.segundos != null ? auDur(j.segundos) : j.estado === "EXECUTANDO" && j.inicio ? auDur((auAgora() - auData(j.inicio)) / 1000) : "—");
+  return `<div class="linha" style="gap:8px;flex-wrap:wrap"><h3 class="sec">${emails ? "Envios" : "Execuções"}</h3><span class="esp"></span>
+      ${plano ? `<span class="au-pill" style="--c:${COR.amber}">${emails ? "E-mail" : "Agendamento"}: ${esc(plano.nome)}</span><button class="btn mini" id="au-sem-plano">Ver todos</button>` : ""}</div>
+    <div class="abas">${filtros.map(([k, t]) => `<button class="aba-btn${au.filtro === k ? " on" : ""}" data-filtro-au="${k}">${t}</button>`).join("")}</div>
+    <div class="tabela-caixa" style="min-height:0;max-height:420px"><table><thead><tr><th>Nº</th><th>${emails ? "E-mail" : "Rotina"}</th><th>Origem</th><th>Situação</th><th>Tentativas</th><th>Início</th><th>Duração</th><th>Responsável</th><th></th></tr></thead><tbody>
+      ${lista.map((j) => `<tr data-ex="${j.id}"${j.id === au.sel ? ' class="sel"' : ""}><td>${j.id}</td><td>${esc(j.plano_nome || j.rotina)}${j.plano_nome && !emails ? `<div class="au-sub">${esc(j.rotina)}</div>` : ""}</td>
+        <td>${esc(j.teste ? "Teste" + (j.horario_teste ? " " + j.horario_teste : "") : j.origem)}</td><td>${auPill(j.estado, j.estado === "EXECUTANDO")}</td><td>${j.tentativa ? `${j.tentativa} de ${j.max_tentativas}` : "—"}</td>
+        <td>${esc(inicio(j))}</td><td>${dur(j)}</td><td>${esc(j.dono)}</td>
+        <td>${gestor && ["NA FILA", "AGUARDANDO"].includes(j.estado) && (admin || j.dono === sessao.usuario) ? `<button class="btn mini" data-cancelar-au="${j.id}">Cancelar</button>` : ""}</td></tr>`).join("")
+        || `<tr><td colspan="9" class="mudo">${emails ? "Nenhum envio neste filtro." : "Nenhuma execução neste filtro."}</td></tr>`}</tbody></table></div>
+    <div class="au-det" id="au-det">${auDetalhe(sel)}</div>`;
+}
+
+function auDetalhe(j) {
+  if (!j) return `<div class="mudo">Clique ${au.aba === "emails" ? "num envio" : "numa execução"} para ver as etapas, as tentativas e o motivo de cada resultado.</div>`;
+  const tempos = [j.slot && ["Horário agendado", auQuando(j.slot)], ["Registrada", auQuando(j.criada_em)], j.inicio && ["Começou", auQuando(j.inicio)],
+    j.fim && ["Terminou", auQuando(j.fim)], j.segundos != null && ["Duração", auDur(j.segundos)], j.proxima && [j.tentativa ? "Nova tentativa" : "Começa", auQuando(j.proxima)]]
+    .filter(Boolean).map(([k, v]) => `<span><span class="mudo">${k}:</span> ${esc(v)}</span>`).join("");
+  const etapas = (j.etapas || []).map((e) => { const c = COR_ETAPA[e.estado] || COR.muted; return `<div class="au-etapa" style="--c:${c}"><b>${esc(e.nome)}</b>${auPill(e.estado, false, c)}
+    <span class="mudo">tentativa ${e.tentativa} • ${esc(auQuando(e.inicio))} • ${auDur(e.segundos)}</span>${e.detalhe ? `<div class="au-txt">${esc(e.detalhe)}</div>` : ""}</div>`; }).join("");
+  const tent = (j.tentativas || []).map((t) => `<tr><td>${t.n}ª</td><td>${esc(auQuando(t.inicio))}</td><td>${t.fim ? auDur((auData(t.fim) - auData(t.inicio)) / 1000) : "em andamento"}</td>
+    <td>${esc(t.resultado || "—")}</td><td class="au-quebra">${esc(t.mensagem || "")}</td></tr>`).join("");
+  const origem = j.teste ? `envio de teste (só para a conta do Outlook do notebook${j.horario_teste ? ", texto das " + j.horario_teste : ""})`
+    : j.origem === "Manual" ? "pedida no site" : j.origem === "Recuperação" ? "agendada (recuperada depois do horário)" : "agendada";
+  return `<div class="linha" style="gap:10px;flex-wrap:wrap">${auPill(j.estado, j.estado === "EXECUTANDO")}<b>Execução nº ${j.id} • ${esc(j.plano_nome || j.rotina)}</b>
+      <span class="mudo">${esc(j.rotina)} • ${esc(origem)} • ${esc(j.dono)}</span></div>
+    <div class="au-tempos">${tempos}</div>
+    ${j.detalhe ? `<div class="au-msg" style="--c:${COR_EXEC[j.estado] || COR.muted}">${esc(j.detalhe)}</div>` : ""}
+    ${j.estado === "EXECUTANDO" ? `<div class="mudo">Agora: ${esc(j.andamento || j.etapa || "iniciando…")}</div>` : ""}
+    ${etapas ? `<h4 class="au-h4">Etapas</h4><div class="au-etapas">${etapas}</div>` : ""}
+    ${tent ? `<h4 class="au-h4">Tentativas (até ${j.max_tentativas}; novas tentativas só em falha passageira)</h4><div class="tabela-caixa" style="min-height:0"><table class="au-ajusta"><thead><tr><th>Nº</th><th>Começou</th><th>Durou</th><th>Resultado</th><th>Mensagem</th></tr></thead><tbody>${tent}</tbody></table></div>` : ""}`;
+}
+
+function auSistema(a, ex) {
+  return (a.sistema || []).map((t) => {
+    let sit = "Ativa", cor = COR.green, ultima = "—", proxima = "—";
+    if (!t.existe) { sit = "Não instalada"; cor = COR.red; }
+    else if (!t.ativa) { sit = "Desativada"; cor = COR.red; }
+    else if (t.tarefa === "GRD Automacoes Nuvem") {
+      sit = ex.txt === "Ativo" ? (ex.s?.execucao ? "Executando" : "Ativa") : ex.txt; cor = ex.cor; proxima = "contínua";
+      ultima = ex.s?.visto_em ? "sinal " + esc(auQuando(auDoInstante(ex.s.visto_em))) : "—";
+    } else if (t.tarefa === "GRD Pedidos Nuvem") {
+      sit = notebookOnline() ? "Ativa" : "Sem sinal"; cor = notebookOnline() ? COR.green : COR.muted; proxima = "contínua";
+      ultima = notebook?.visto_em ? "sinal " + esc(auQuando(auDoInstante(notebook.visto_em))) : "—";
+    } else {
+      if (t.rodando) { sit = "Rodando agora"; cor = COR.blue; }
+      const u = t.ultimo_resultado;
+      ultima = u ? `<span style="color:${u.ok === false ? COR.red : "inherit"}">${esc(auQuando(u.quando))} • ${esc(u.texto)}</span>` : t.ultima ? esc(auQuando(t.ultima)) : "—";
+      proxima = t.proxima ? esc(auQuando(t.proxima)) : "—";
+    }
+    return `<tr><td class="au-quebra"><b>${esc(t.titulo)}</b><div class="au-sub">${esc(t.descricao)}</div></td><td class="au-quebra">${esc(t.quando || "—")}</td>
+      <td>${auPill(sit, sit === "Executando" || sit === "Rodando agora", cor)}</td><td class="au-quebra">${ultima}</td><td>${proxima}</td></tr>`;
+  }).join("") || '<tr><td colspan="5" class="mudo">Informação ainda não enviada pelo notebook.</td></tr>';
+}
+
+// Horários e dias: os mesmos controles no agendamento e no e-mail programado (prefixo dos ids: af ou ef).
+function auHorasHtml(a, f, px) {
+  return `<div><div class="au-rot">Horários <span class="mudo">(até ${a.max_horarios}, com pelo menos ${a.intervalo_min} min entre eles)</span></div>
+      <div class="au-horas">${f.horarios.map((h, i) => `<span class="au-hora">${esc(h)}<button type="button" data-tirar="${i}" title="Tirar este horário" aria-label="Tirar ${esc(h)}">×</button></span>`).join("")}
+        ${f.horarios.length < a.max_horarios ? `<input type="time" id="${px}-hora" value="${esc(f.novaHora || "07:30")}"><button type="button" class="btn mini" id="${px}-add">+ Adicionar horário</button>` : ""}</div></div>
+    <div><div class="au-rot">Dias da semana</div>
+      <div class="au-dias">${DIAS_AU.map((d, i) => `<button type="button" class="au-dia${f.dias.includes(i) ? " on" : ""}" data-dia="${i}" aria-pressed="${f.dias.includes(i)}">${d}</button>`).join("")}
+        <span class="esp"></span>${Object.entries(a.frequencias || {}).map(([n, ds]) => `<button type="button" class="btn mini" data-preset="${esc(JSON.stringify(ds))}">${esc(n)}</button>`).join("")}</div></div>`;
+}
+const auJanelasHtml = (a, valor) => (a.janelas || []).map((m) => `<option value="${m}"${m === valor ? " selected" : ""}>${auJanela(m)}${m === a.janela_padrao ? " (recomendado para rotinas)" : ""}</option>`).join("");
+
+function auFormHtml(a, f) {
+  const admin = sessao.papel === "Administrador";
+  const rotinas = auRotinasLivres(a).map((c) => `<option value="${esc(c.nome)}"${c.nome === f.rotina ? " selected" : ""}${c.so_admin && !admin ? " disabled" : ""}>${esc(c.nome)}${c.so_admin ? " (só administrador)" : ""}</option>`).join("");
+  const prev = f.horarios.length && f.dias.length ? auProximos(f.horarios, f.dias).map((t) => auQuando(t)).join(" • ") : "";
+  return `<div class="superficie bloco au-form" style="min-height:0;gap:10px"><h3 class="sec">${f.id ? "Editar agendamento" : "Novo agendamento"}</h3>
+    <div class="form-grade"><label>Nome<input id="af-nome" maxlength="80" value="${esc(f.nome)}" placeholder="Ex.: Consolidação da manhã"></label>
+      <label>Rotina<select id="af-rotina">${rotinas}</select></label></div>
+    <div class="mudo">${esc(auRotinaTexto(a, f.rotina))}</div>
+    ${auHorasHtml(a, f, "af")}
+    <label class="au-curto">Tolerância de atraso<select id="af-janela">${auJanelasHtml(a, f.janela)}</select></label>
+    <div class="mudo">Se o notebook estiver desligado ou ocupado no horário, a rotina ainda roda quando ele voltar, dentro da tolerância. Passou disso, o horário fica registrado como perdido e o responsável é avisado. Vários horários perdidos viram uma execução só.</div>
+    <label class="chk"><input type="checkbox" id="af-ativo"${f.ativo ? " checked" : ""}> Ativo</label>
+    <div class="au-previa">${prev ? "Próximas execuções: " + esc(prev) : "Escolha pelo menos um horário e um dia."}</div>
+    <div class="linha" style="gap:8px"><button class="btn primario" id="af-salvar">${f.id ? "Salvar alterações" : "Criar agendamento"}</button><button class="btn" id="af-cancelar">Cancelar</button></div></div>`;
+}
+
+function auRodarHtml(a) {
+  const admin = sessao.papel === "Administrador", livres = auRotinasLivres(a);
+  const primeira = livres.find((c) => admin || !c.so_admin)?.nome || "";
+  return `<div class="superficie bloco au-form" style="min-height:0;gap:8px"><h3 class="sec">Executar uma rotina agora</h3>
+    <label class="au-curto">Rotina<select id="ae-rotina">${livres.map((c) => `<option value="${esc(c.nome)}"${c.nome === primeira ? " selected" : ""}${c.so_admin && !admin ? " disabled" : ""}>${esc(c.nome)}${c.so_admin ? " (só administrador)" : ""}</option>`).join("")}</select></label>
+    <div class="mudo" id="ae-desc">${esc(auRotinaTexto(a, primeira))}</div>
+    <div class="mudo">Entra na fila do notebook e começa em instantes, se ele estiver livre. Falha passageira (rede, arquivo aberto) é repetida sozinha até ${a.max_tentativas} vezes.</div>
+    <div class="linha" style="gap:8px"><button class="btn primario" id="ae-ok">${ico("zap")}Executar agora</button><button class="btn" id="ae-fechar">Fechar</button></div></div>`;
+}
+
+// ---- Formulário do e-mail programado (só administrador)
+function auEmailFormHtml(a, f) {
+  const c = a.email, n = (txt) => emLista(txt).lista.length;
+  const vars = Object.entries(c.variaveis || {}).map(([k, d]) => `<button type="button" class="au-var" data-var="${esc(k)}" title="${esc(d)}">{${esc(k)}}</button>`).join("");
+  const variacoes = f.horarios.map((h) => {
+    const v = f.por_horario[h], d = new Date(2026, 0, 5, Number(h.slice(0, 2)), Number(h.slice(3)));
+    if (!v) return `<div class="au-variacao"><b>${esc(h)}</b><span class="mudo">usa o texto acima ({saudacao} = ${emSaudacao(d)}, {turno} = ${emTurno(d)})</span><span class="esp"></span>
+      <button type="button" class="btn mini" data-var-abrir="${esc(h)}">Escrever texto próprio</button></div>`;
+    return `<div class="au-variacao aberta"><div class="linha" style="gap:8px;flex-wrap:wrap"><b>${esc(h)}</b><span class="mudo">texto próprio deste horário; campo vazio usa o texto acima</span><span class="esp"></span>
+        <button type="button" class="btn mini" data-var-tirar="${esc(h)}">Usar o texto acima</button></div>
+      <label>Assunto das ${esc(h)}<input data-var-assunto="${esc(h)}" maxlength="${c.max_assunto}" value="${esc(v.assunto)}" placeholder="(assunto acima)"></label>
+      <label>Texto das ${esc(h)}<textarea data-var-texto="${esc(h)}" rows="5" maxlength="${c.max_texto}" placeholder="(texto acima)">${esc(v.texto)}</textarea></label></div>`;
+  }).join("") || '<div class="mudo">Adicione os horários acima para escrever um texto para cada um.</div>';
+  const prev = f.horarios.length && f.dias.length ? auProximos(f.horarios, f.dias).map((t) => auQuando(t)).join(" • ") : "";
+  const sel = (id, opcoes, valor) => `<select id="${id}">${Object.entries(opcoes).map(([k, t]) => `<option value="${esc(k)}"${k === valor ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  return `<div class="superficie bloco au-form au-form-email" style="min-height:0;gap:12px"><h3 class="sec">${f.id ? "Editar e-mail programado" : "Novo e-mail programado"}</h3>
+    <div class="au-email-grade"><div class="au-email-campos">
+    <label>Nome<input id="ef-nome" maxlength="80" value="${esc(f.nome)}" placeholder="Ex.: Controle de GRDs por turno"></label>
+    <div class="form-grade au-email-dest">
+      <label>Para <span class="mudo" id="ef-para-n">${n(f.para) ? n(f.para) + " endereço(s)" : ""}</span><textarea id="ef-para" rows="2" placeholder="nome@empresa.com.br; outro@empresa.com.br">${esc(f.para)}</textarea></label>
+      <label>Cópia <span class="mudo" id="ef-cc-n">${n(f.cc) ? n(f.cc) + " endereço(s)" : "opcional"}</span><textarea id="ef-cc" rows="2" placeholder="opcional">${esc(f.cc)}</textarea></label></div>
+    ${auHorasHtml(a, f, "ef")}
+    <label class="au-curto">Tolerância de atraso<select id="ef-janela">${auJanelasHtml(a, f.janela)}</select></label>
+    <div class="mudo">Notebook desligado ou ocupado no horário: o e-mail sai quando ele voltar, dentro da tolerância, com o texto do horário programado. Passou disso, não sai e fica registrado como perdido.</div>
+    <h4 class="au-h4">Texto do e-mail</h4>
+    <div class="au-vars"><span class="mudo">Campos automáticos (clique para inserir onde está o cursor):</span>${vars}</div>
+    <label>Assunto<input id="ef-assunto" maxlength="${c.max_assunto}" value="${esc(f.assunto)}"></label>
+    <label>Texto<textarea id="ef-texto" rows="7" maxlength="${c.max_texto}">${esc(f.texto)}</textarea></label>
+    <h4 class="au-h4">Texto por horário <span class="mudo">(opcional)</span></h4>
+    <div class="au-variacoes">${variacoes}</div>
+    <h4 class="au-h4">Anexo e cuidados</h4>
+    <div class="form-grade"><label>Anexo${sel("ef-anexo", c.anexos, f.anexo)}</label><label>Se a consolidação ou a planilha falhar${sel("ef-falhar", c.se_falhar, f.se_falhar)}</label></div>
+    <label class="chk"><input type="checkbox" id="ef-consolidar"${f.consolidar ? " checked" : ""}> Consolidar e publicar a base antes de enviar (números e planilha da hora)</label>
+    <label class="chk"><input type="checkbox" id="ef-resumo"${f.resumo ? " checked" : ""}> Incluir o resumo da base no corpo (situação, aprovados, reprovados e tabela por disciplina)</label>
+    <label class="chk"><input type="checkbox" id="ef-ativo"${f.ativo ? " checked" : ""}> Ativo</label>
+    <div class="au-previa">${prev ? "Próximos envios: " + esc(prev) : "Escolha pelo menos um horário e um dia."}</div>
+    </div><div class="au-email-lado" id="ef-previa">${auEmailPrevia(a, f)}</div></div>
+    <div class="linha" style="gap:8px;flex-wrap:wrap"><button class="btn primario" id="ef-salvar">${f.id ? "Salvar alterações" : "Criar e-mail programado"}</button><button class="btn" id="ef-cancelar">Cancelar</button>
+      <span class="mudo">Depois de criar, use “Enviar teste” para receber uma cópia só na conta do Outlook do notebook.</span></div></div>`;
+}
+
+function auEmailPrevia(a, f) {
+  const hs = f.horarios;
+  if (!hs.length) return '<div class="mudo">Adicione um horário para ver a prévia do e-mail.</div>';
+  const h = hs.includes(f.previa) ? f.previa : hs[0], prog = auAgora();
+  prog.setHours(Number(h.slice(0, 2)), Number(h.slice(3)), 0, 0);
+  const pl = a.email.planilha || {};
+  const nota = f.anexo === "planilha" ? `Planilha anexada como está (última gravação: ${emQuando(pl.gravada_em)}).`
+    : f.anexo === "planilha_atualizada" ? "Power Query atualizado (no envio, aqui entram o tempo e as linhas de cada tabela)." : "";
+  const cfg = { assunto: f.assunto.replace(/\s+/g, " ").trim(), texto: f.texto.trim(), resumo: f.resumo, por_horario: {} };
+  for (const [k, v] of Object.entries(f.por_horario)) cfg.por_horario[k] = { assunto: v.assunto.replace(/\s+/g, " ").trim(), texto: v.texto.trim() };
+  const [assunto, html] = emMontar(cfg, hs, emResumoSite(), prog, prog, { notaPlanilha: nota });
+  const para = emLista(f.para).lista.length, cc = emLista(f.cc).lista.length;
+  const anexo = f.anexo === "nenhum" ? "sem anexo" : (pl.nome || "planilha de controle").replace(/(\.\w+)?$/, (x) => `_${prog.getFullYear()}-${em2(prog.getMonth() + 1)}-${em2(prog.getDate())}_${h.replace(":", "")}${x}`);
+  return `<div class="linha" style="gap:8px;flex-wrap:wrap"><b>Prévia do envio das</b><select id="ef-previa-h">${hs.map((x) => `<option${x === h ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
+    <div class="mudo">Com os números da base publicada agora; no envio, o notebook usa os números da hora.</div>
+    <div class="au-email"><div class="au-email-cab"><div><span class="mudo">De:</span> conta do Outlook do notebook</div>
+      <div><span class="mudo">Para:</span> ${para ? `${para} endereço(s)` : '<span style="color:var(--red)">nenhum ainda</span>'}${cc ? ` • <span class="mudo">Cópia:</span> ${cc}` : ""}</div>
+      <div><span class="mudo">Assunto:</span> <b>${esc(assunto)}</b></div><div><span class="mudo">Anexo:</span> ${esc(anexo)}</div></div>
+      <iframe class="au-email-corpo" id="ef-corpo" title="Prévia do corpo do e-mail" sandbox="allow-same-origin" srcdoc="${esc(auEmailDoc(html))}"></iframe></div>`;
+}
+// Corpo do e-mail num quadro isolado (sem scripts e sem o estilo do site): aparece como no Outlook.
+const auEmailDoc = (html) => `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#fff}body{padding:14px 16px}p{margin:0 0 10px}</style></head><body>${html}</body></html>`;
+// Altura do quadro = altura do e-mail; se o e-mail for mais largo que o quadro, reduz até 75% para caber
+// (como o "ajustar à janela" do Outlook); abaixo disso rola para o lado.
+function auAjustarCorpo() {
+  const fr = $("ef-corpo");
+  if (!fr) return;
+  let largura = -1;
+  const ajustar = () => {
+    try {
+      const raiz = fr.contentDocument.documentElement;
+      if (fr.clientWidth === largura && raiz.dataset.ok) return;
+      largura = fr.clientWidth;
+      raiz.style.zoom = "";
+      const z = raiz.scrollWidth > largura ? Math.max(0.75, largura / raiz.scrollWidth) : 1;
+      if (z < 1) raiz.style.zoom = String(Math.floor(z * 1000) / 1000);
+      raiz.dataset.ok = "1";
+      fr.style.height = raiz.scrollHeight + 2 + "px";
+    } catch { /* quadro ainda carregando */ }
   };
-  $("conteudo").querySelectorAll("[data-cancelar]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); if (confirm("Cancelar esta execução antes de começar?")) pedir("auto_cancelar", { id: Number(b.dataset.cancelar) }, "Cancelar execução nº " + b.dataset.cancelar, recarrega); }));
-  $("conteudo").querySelectorAll("[data-job]").forEach((tr) => (tr.onclick = () => {
-    const j = a.jobs.find((x) => x.id === Number(tr.dataset.job));
-    $("au-det").textContent = `Execução nº ${j.id} • ${j.routine} • ${j.status}\n${j.detail || ""}\n\nEtapas:\n` + (j.steps || []).map((s) => `• ${s.name}: ${s.status} ${s.detail ? "— " + s.detail : ""}`).join("\n") + "\n\nRegistro:\n" + (j.log || []).join("\n");
+  fr.onload = () => { largura = -1; ajustar(); };
+  if (fr.contentDocument?.readyState === "complete") ajustar();
+  if (window.ResizeObserver && !fr.__obs) { fr.__obs = new ResizeObserver(() => ajustar()); fr.__obs.observe(fr); }
+}
+
+function auTesteHtml(p) {
+  return `<div class="superficie bloco au-form" style="min-height:0;gap:8px"><h3 class="sec">Enviar teste de “${esc(p.nome)}”</h3>
+    <div class="mudo">Vai só para a conta do Outlook do notebook: os destinatários não recebem. Não consolida nem atualiza a planilha; se o e-mail tiver anexo, vai a planilha como está. O assunto começa com [TESTE].</div>
+    <label class="au-curto">Usar o texto do horário<select id="et-horario">${p.horarios.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("")}<option value="">Agora (como no envio manual)</option></select></label>
+    <div class="linha" style="gap:8px"><button class="btn primario" id="et-ok">${ico("mail")}Enviar teste</button><button class="btn" id="et-fechar">Fechar</button></div></div>`;
+}
+
+function ligarAutomacoes(a, gestor, admin) {
+  const c = $("conteudo"), recarrega = () => desenharAutomacoes();
+  $("au-recarregar").onclick = recarrega;
+  c.querySelectorAll("[data-aba-au]").forEach((b) => (b.onclick = () => {
+    if (au.aba === b.dataset.abaAu) return;
+    if (au.form && !confirm("Fechar o formulário sem salvar?")) return;
+    Object.assign(au, { aba: b.dataset.abaAu, plano: 0, sel: 0, filtro: "todas", form: null, painel: false });
+    pintarAutomacoes(au.a, true);
   }));
-  $("au-teste").onclick = () => { if (confirm("Enviar um e-mail de teste com a configuração salva?")) pedir("auto_teste", { request: reqId() }, "E-mail de teste", recarrega); };
-  $("au-mail").onclick = () => {
-    $("au-form-mail").innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">Configurar envio por e-mail</h3>
-      <label class="chk"><input type="checkbox" id="m-ativo" ${mail.enabled ? "checked" : ""}> Envio automático ativo</label>
-      <div class="form-grade">
-        <label style="grid-column:span 2">Para<input id="m-to" value="${esc((mail.to || []).join("; "))}"></label>
-        <label>Cópia<input id="m-cc" value="${esc((mail.cc || []).join("; "))}"></label>
-        <label style="grid-column:span 2">Alertas de falha<input id="m-alert" value="${esc((mail.alert || []).join("; "))}"></label>
-        <label>Horários (até 6)<input id="m-times" value="${esc((mail.times || []).join(", "))}"></label>
-        <label>Frequência<select id="m-mode">${opcoes(["Todos os dias", "Segunda a sexta"], mail.mode)}</select></label>
-        <label style="grid-column:span 2">Se a base estiver desatualizada<select id="m-stale">${opcoes(["Enviar com aviso no e-mail", "Não enviar; somente alertar o responsável"], mail.on_stale)}</select></label>
-      </div>
-      <label>Assunto<input id="m-subject" maxlength="200" value="${esc(mail.subject || "")}"></label>
-      <label>Texto<textarea id="m-body" rows="5" maxlength="6000">${esc(mail.body || "")}</textarea></label>
-      <div class="mudo">Campos automáticos: {data}, {hora}, {situacao}, {documentos}, {aprovados}</div>
-      <label class="chk"><input type="checkbox" id="m-summary" ${mail.summary !== false ? "checked" : ""}> Incluir resumo no corpo</label>
-      <label>Planilha de controle (caminho no notebook)<input id="m-wb" value="${esc(mail.workbook || "")}"></label>
-      <div class="linha"><button class="btn primario" id="m-salvar">Salvar configuração</button><button class="btn" id="m-fechar">Fechar</button></div></div>`;
-    $("m-fechar").onclick = () => ($("au-form-mail").innerHTML = "");
-    $("m-salvar").onclick = () => {
-      const settings = { enabled: $("m-ativo").checked, to: $("m-to").value, cc: $("m-cc").value, alert: $("m-alert").value, subject: $("m-subject").value, body: $("m-body").value,
-        summary: $("m-summary").checked, times: $("m-times").value, mode: $("m-mode").value, on_stale: $("m-stale").value, workbook: $("m-wb").value };
-      pedir("auto_email", { settings }, "Salvar envio por e-mail", recarrega);
+  const verProb = $("au-ver-prob");
+  if (verProb) verProb.onclick = (e) => { e.preventDefault(); au.filtro = "problemas"; au.plano = 0; redesenharExecucoes(a, gestor, admin); $("au-execucoes").scrollIntoView({ behavior: "smooth" }); };
+  const painel = $("au-painel");
+  const fecharPainel = () => { au.form = null; au.painel = false; painel.innerHTML = ""; };
+  // Horários e dias (agendamento e e-mail): ler o formulário antes de redesenhar, para não perder o que foi digitado.
+  const ligarHoras = (px, ler, redesenhar) => {
+    painel.querySelectorAll("[data-tirar]").forEach((b) => (b.onclick = () => {
+      ler(); const h = au.form.horarios.splice(Number(b.dataset.tirar), 1)[0];
+      if (au.form.por_horario) delete au.form.por_horario[h];
+      redesenhar();
+    }));
+    painel.querySelectorAll("[data-dia]").forEach((b) => (b.onclick = () => {
+      ler(); const d = Number(b.dataset.dia), ds = au.form.dias;
+      au.form.dias = ds.includes(d) ? ds.filter((x) => x !== d) : [...ds, d].sort(); redesenhar();
+    }));
+    painel.querySelectorAll("[data-preset]").forEach((b) => (b.onclick = () => { ler(); au.form.dias = JSON.parse(b.dataset.preset); redesenhar(); }));
+    const add = $(px + "-add");
+    if (add) add.onclick = () => {
+      ler(); const h = $(px + "-hora").value;
+      if (!/^\d\d:\d\d$/.test(h)) { aviso("Informe o horário (HH:MM)."); return; }
+      if (au.form.horarios.includes(h)) { aviso("Esse horário já está na lista."); return; }
+      au.form.horarios = [...au.form.horarios, h].sort(); redesenhar();
     };
   };
+  const conferirHoras = (f) => {
+    if (!f.horarios.length) { aviso("Adicione pelo menos um horário."); return false; }
+    if (!f.dias.length) { aviso("Escolha pelo menos um dia da semana."); return false; }
+    const m = f.horarios.map((h) => Number(h.slice(0, 2)) * 60 + Number(h.slice(3)));
+    if (m.some((x, i) => i && x - m[i - 1] < a.intervalo_min)) { aviso(`Deixe pelo menos ${a.intervalo_min} minutos entre os horários.`); return false; }
+    return true;
+  };
+  // ---- formulário de agendamento
+  const abrirForm = (f) => { au.painel = false; au.form = f; desenharForm(); painel.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
+  const lerForm = () => {
+    if (!au.form || !$("af-nome")) return;
+    Object.assign(au.form, { nome: $("af-nome").value, rotina: $("af-rotina").value, janela: Number($("af-janela").value), ativo: $("af-ativo").checked, novaHora: $("af-hora")?.value || au.form.novaHora });
+  };
+  function desenharForm() {
+    painel.innerHTML = auFormHtml(a, au.form);
+    $("af-rotina").onchange = () => { lerForm(); desenharForm(); };
+    $("af-cancelar").onclick = fecharPainel;
+    ligarHoras("af", lerForm, desenharForm);
+    $("af-salvar").onclick = () => {
+      lerForm(); const f = au.form, nome = f.nome.trim().replace(/\s+/g, " ");
+      if (!nome) { aviso("Informe o nome do agendamento."); $("af-nome").focus(); return; }
+      if (!conferirHoras(f)) return;
+      const dados = { acao: "salvar", id: f.id, revisao: f.revisao, nome, rotina: f.rotina, horarios: f.horarios, dias: f.dias, janela: f.janela, ativo: f.ativo };
+      pedir("auto_plano", dados, (f.id ? "Salvar agendamento: " : "Criar agendamento: ") + nome, recarrega);
+    };
+  }
+  const novo = $("au-novo");
+  if (novo) novo.onclick = () => {
+    const rot = auRotinasLivres(a).find((x) => admin || !x.so_admin)?.nome || "";
+    abrirForm({ id: 0, revisao: 0, nome: "", rotina: rot, horarios: ["07:30"], dias: [0, 1, 2, 3, 4], janela: a.janela_padrao || 240, ativo: true });
+  };
+  // ---- executar uma rotina agora
+  const rodar = $("au-rodar");
+  if (rodar) rodar.onclick = () => {
+    au.form = null; au.painel = true; painel.innerHTML = auRodarHtml(a);
+    $("ae-rotina").onchange = () => ($("ae-desc").textContent = auRotinaTexto(a, $("ae-rotina").value));
+    $("ae-fechar").onclick = fecharPainel;
+    $("ae-ok").onclick = () => {
+      const rotina = $("ae-rotina").value;
+      if (confirm(`Executar "${rotina}" agora no notebook?`)) pedir("auto_executar", { rotina, plano: 0 }, "Executar agora: " + rotina, recarrega);
+    };
+  };
+  // ---- formulário do e-mail programado
+  const lerEmail = () => {
+    const f = au.form;
+    if (!f || !$("ef-nome")) return;
+    Object.assign(f, { nome: $("ef-nome").value, para: $("ef-para").value, cc: $("ef-cc").value, janela: Number($("ef-janela").value),
+      assunto: $("ef-assunto").value, texto: $("ef-texto").value, anexo: $("ef-anexo").value, se_falhar: $("ef-falhar").value,
+      consolidar: $("ef-consolidar").checked, resumo: $("ef-resumo").checked, ativo: $("ef-ativo").checked,
+      novaHora: $("ef-hora")?.value || f.novaHora, previa: $("ef-previa-h")?.value || f.previa });
+    painel.querySelectorAll("[data-var-assunto]").forEach((i) => { const v = f.por_horario[i.dataset.varAssunto]; if (v) v.assunto = i.value; });
+    painel.querySelectorAll("[data-var-texto]").forEach((i) => { const v = f.por_horario[i.dataset.varTexto]; if (v) v.texto = i.value; });
+  };
+  let tPrevia = 0;
+  const atualizarPrevia = () => {
+    clearTimeout(tPrevia);
+    tPrevia = setTimeout(() => {
+      if (!$("ef-previa")) return;
+      lerEmail(); $("ef-previa").innerHTML = auEmailPrevia(a, au.form); ligarPrevia();
+      for (const k of ["para", "cc"]) { const n = emLista(au.form[k]).lista.length; $(`ef-${k}-n`).textContent = n ? n + " endereço(s)" : k === "cc" ? "opcional" : ""; }
+    }, 120);
+  };
+  const ligarPrevia = () => { const s = $("ef-previa-h"); if (s) s.onchange = () => { au.form.previa = s.value; atualizarPrevia(); }; auAjustarCorpo(); };
+  function desenharEmail() {
+    painel.innerHTML = auEmailFormHtml(a, au.form);
+    $("ef-cancelar").onclick = () => { if (confirm("Fechar sem salvar?")) fecharPainel(); };
+    ligarHoras("ef", lerEmail, desenharEmail);
+    ligarPrevia();
+    painel.querySelectorAll("input,textarea,select").forEach((x) => x.addEventListener(x.tagName === "SELECT" || x.type === "checkbox" ? "change" : "input", atualizarPrevia));
+    // Campo onde vai o campo automático: o último em que a pessoa clicou ou digitou.
+    painel.querySelectorAll("#ef-assunto,#ef-texto,[data-var-assunto],[data-var-texto]").forEach((x) =>
+      ["focus", "click", "keyup", "input"].forEach((ev) => x.addEventListener(ev, () => (au.foco = x))));
+    painel.querySelectorAll("[data-var]").forEach((b) => (b.onmousedown = (e) => e.preventDefault()));   // o cursor fica no campo
+    painel.querySelectorAll("[data-var]").forEach((b) => (b.onclick = () => {
+      // Onde estava o cursor; sem campo escolhido ainda, no fim do texto.
+      const alvo = au.foco && painel.contains(au.foco) ? au.foco : $("ef-texto"), k = "{" + b.dataset.var + "}", usou = alvo === au.foco;
+      const ini = usou ? alvo.selectionStart : alvo.value.length, fim = usou ? alvo.selectionEnd : ini;
+      alvo.setRangeText(k, ini, fim, "end"); alvo.focus(); au.foco = alvo; atualizarPrevia();
+    }));
+    painel.querySelectorAll("[data-var-abrir]").forEach((b) => (b.onclick = () => {
+      lerEmail(); const h = b.dataset.varAbrir;
+      au.form.por_horario[h] = { assunto: au.form.assunto, texto: au.form.texto }; au.form.previa = h; desenharEmail();
+      painel.querySelector(`[data-var-texto="${h}"]`)?.focus();
+    }));
+    painel.querySelectorAll("[data-var-tirar]").forEach((b) => (b.onclick = () => { lerEmail(); delete au.form.por_horario[b.dataset.varTirar]; desenharEmail(); }));
+    $("ef-salvar").onclick = salvarEmail;
+  }
+  function salvarEmail() {
+    lerEmail();
+    const f = au.form, c = a.email, nome = f.nome.trim().replace(/\s+/g, " ");
+    if (!nome) { aviso("Informe o nome do e-mail programado."); $("ef-nome").focus(); return; }
+    const para = emLista(f.para), cc = emLista(f.cc);
+    if (para.ruins.length || cc.ruins.length) { aviso("Endereço inválido: " + [...para.ruins, ...cc.ruins].slice(0, 3).join(", ")); return; }
+    if (!para.lista.length) { aviso("Informe pelo menos um destinatário em Para."); $("ef-para").focus(); return; }
+    const dup = cc.lista.find((x) => para.lista.some((y) => y.toLowerCase() === x.toLowerCase()));
+    if (dup) { aviso(`O mesmo endereço está em Para e em Cópia: ${dup}`); return; }
+    if (para.lista.length + cc.lista.length > c.max_destinatarios) { aviso(`No máximo ${c.max_destinatarios} endereços somando Para e Cópia.`); return; }
+    if (!conferirHoras(f)) return;
+    const textos = [["Assunto", f.assunto], ["Texto", f.texto], ...Object.entries(f.por_horario).flatMap(([h, v]) => [[`Assunto das ${h}`, v.assunto], [`Texto das ${h}`, v.texto]])];
+    for (const [rot, t] of textos) {
+      const desconhecida = [...t.matchAll(/\{([\p{L}\p{N}_]+)\}/gu)].map((m) => m[1]).find((k) => !Object.prototype.hasOwnProperty.call(c.variaveis, k));
+      if (desconhecida) { aviso(`${rot}: campo automático desconhecido {${desconhecida}}. Use os botões dos campos automáticos.`); return; }
+    }
+    if (!f.assunto.trim()) { aviso("Informe o assunto."); $("ef-assunto").focus(); return; }
+    if (!f.texto.trim()) { aviso("Escreva o texto do e-mail."); $("ef-texto").focus(); return; }
+    const por = {};
+    for (const h of f.horarios) if (f.por_horario[h]) por[h] = { assunto: f.por_horario[h].assunto, texto: f.por_horario[h].texto };
+    const dados = { acao: "salvar", id: f.id, revisao: f.revisao, nome, rotina: AU_EMAIL, horarios: f.horarios, dias: f.dias, janela: f.janela, ativo: f.ativo,
+      email: { para: para.lista, cc: cc.lista, assunto: f.assunto, texto: f.texto, por_horario: por, resumo: f.resumo, anexo: f.anexo, consolidar: f.consolidar, se_falhar: f.se_falhar } };
+    pedir("auto_plano", dados, (f.id ? "Salvar e-mail programado: " : "Criar e-mail programado: ") + nome, recarrega);
+  }
+  const abrirEmail = (f) => { au.painel = false; au.form = f; desenharEmail(); painel.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  const novoEmail = $("au-novo-email");
+  if (novoEmail) novoEmail.onclick = () => {
+    const e = a.email, pl = e.planilha || {};
+    abrirEmail({ email: true, id: 0, revisao: 0, nome: "", para: "", cc: "", horarios: ["08:00", "15:00"], dias: [0, 1, 2, 3, 4],
+      janela: (a.janelas || []).includes(60) ? 60 : a.janela_padrao, ativo: true, assunto: e.assunto_padrao, texto: e.texto_padrao, por_horario: {},
+      resumo: true, anexo: pl.configurada ? "planilha_atualizada" : "nenhum", consolidar: true, se_falhar: "enviar", previa: "08:00", novaHora: "12:00" });
+  };
+  // ---- ações dos agendamentos e dos e-mails
+  const plano = (id) => (a.planos || []).find((p) => p.id === Number(id));
+  c.querySelectorAll("[data-pl-editar]").forEach((b) => (b.onclick = () => {
+    const p = plano(b.dataset.plEditar);
+    abrirForm({ id: p.id, revisao: p.revisao, nome: p.nome, rotina: p.rotina, horarios: [...p.horarios], dias: [...p.dias], janela: p.janela, ativo: p.ativo });
+  }));
+  c.querySelectorAll("[data-em-editar]").forEach((b) => (b.onclick = () => {
+    const p = plano(b.dataset.emEditar), e = au.emails?.planos?.[String(p.id)];
+    if (!e) { aviso("Os destinatários e textos deste e-mail ainda não chegaram do notebook. Recarregue em alguns segundos."); return; }
+    abrirEmail({ email: true, id: p.id, revisao: p.revisao, nome: p.nome, para: e.para.join("; "), cc: e.cc.join("; "), horarios: [...p.horarios], dias: [...p.dias],
+      janela: p.janela, ativo: p.ativo, assunto: e.assunto, texto: e.texto, por_horario: JSON.parse(JSON.stringify(e.por_horario || {})),
+      resumo: e.resumo, anexo: e.anexo, consolidar: e.consolidar, se_falhar: e.se_falhar, previa: p.horarios[0], novaHora: "12:00" });
+  }));
+  c.querySelectorAll("[data-pl-ativo]").forEach((b) => (b.onclick = () => {
+    const p = plano(b.dataset.plAtivo), acao = p.ativo ? "pausar" : "retomar";
+    if (p.ativo && !confirm(`Pausar "${p.nome}"? Nada dele ${p.tipo === "email" ? "é enviado" : "roda"} até ser retomado.`)) return;
+    pedir("auto_plano", { acao, id: p.id, revisao: p.revisao }, (p.ativo ? "Pausar: " : "Retomar: ") + p.nome, recarrega);
+  }));
+  c.querySelectorAll("[data-pl-excluir]").forEach((b) => (b.onclick = () => {
+    const p = plano(b.dataset.plExcluir), oque = p.tipo === "email" ? "o e-mail programado" : "o agendamento";
+    if (confirm(`Excluir ${oque} "${p.nome}"? O histórico ${p.tipo === "email" ? "dos envios" : "das execuções"} dele continua na lista.`)) pedir("auto_plano", { acao: "excluir", id: p.id, revisao: p.revisao }, "Excluir: " + p.nome, recarrega);
+  }));
+  c.querySelectorAll("[data-pl-exec]").forEach((b) => (b.onclick = () => {
+    const p = plano(b.dataset.plExec);
+    if (confirm(`Executar "${p.nome}" (${p.rotina}) agora, fora do horário?`)) pedir("auto_executar", { rotina: "", plano: p.id }, "Executar agora: " + p.nome, recarrega);
+  }));
+  c.querySelectorAll("[data-em-enviar]").forEach((b) => (b.onclick = () => {
+    const p = plano(b.dataset.emEnviar), e = p.email || {};
+    const quem = `${e.destinatarios} destinatário(s)` + (e.copias ? ` e ${e.copias} em cópia` : "");
+    if (confirm(`Enviar "${p.nome}" agora para ${quem}?\n\nSai pela conta do Outlook do notebook${e.consolidar ? ", depois de consolidar a base" : ""}, com o texto do horário atual.`))
+      pedir("auto_executar", { rotina: "", plano: p.id }, "Enviar agora: " + p.nome, recarrega);
+  }));
+  c.querySelectorAll("[data-em-teste]").forEach((b) => (b.onclick = () => {
+    const p = plano(b.dataset.emTeste);
+    au.form = null; au.painel = true; painel.innerHTML = auTesteHtml(p);
+    painel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("et-fechar").onclick = fecharPainel;
+    $("et-ok").onclick = () => {
+      const horario = $("et-horario").value;
+      pedir("auto_teste", { plano: p.id, horario }, "Enviar teste: " + p.nome, recarrega);
+    };
+  }));
+  // Histórico de um agendamento: botão ou clique na linha filtra as execuções dele.
+  const historico = (id, rolar) => {
+    au.plano = Number(id); au.filtro = "todas"; au.sel = 0;
+    c.querySelectorAll("[data-pl]").forEach((tr) => tr.classList.toggle("sel", Number(tr.dataset.pl) === au.plano));
+    redesenharExecucoes(a, gestor, admin);
+    if (rolar) $("au-execucoes").scrollIntoView({ behavior: "smooth" });
+  };
+  c.querySelectorAll("[data-pl-hist]").forEach((b) => (b.onclick = () => historico(b.dataset.plHist, true)));
+  c.querySelectorAll("[data-pl]").forEach((tr) => (tr.onclick = () => historico(tr.dataset.pl, false)));
+  c.querySelectorAll("[data-pl] .au-acoes").forEach((d) => (d.onclick = (e) => e.stopPropagation()));
+  ligarExecucoes(a, gestor, admin);
+}
+
+function redesenharExecucoes(a, gestor, admin) {
+  $("au-execucoes").innerHTML = auExecucoesHtml(a, au.aba === "emails" ? admin : gestor, admin);
+  ligarExecucoes(a, gestor, admin);
+}
+function ligarExecucoes(a, gestor, admin) {
+  const caixa = $("au-execucoes");
+  caixa.querySelectorAll("[data-filtro-au]").forEach((b) => (b.onclick = () => { au.filtro = b.dataset.filtroAu; redesenharExecucoes(a, gestor, admin); }));
+  const semPlano = $("au-sem-plano");
+  if (semPlano) semPlano.onclick = () => { au.plano = 0; $("conteudo").querySelectorAll("[data-pl]").forEach((tr) => tr.classList.remove("sel")); redesenharExecucoes(a, gestor, admin); };
+  caixa.querySelectorAll("[data-ex]").forEach((tr) => (tr.onclick = () => {
+    au.sel = Number(tr.dataset.ex);
+    caixa.querySelectorAll("[data-ex]").forEach((x) => x.classList.toggle("sel", x === tr));
+    $("au-det").innerHTML = auDetalhe((a.execucoes || []).find((j) => j.id === au.sel));
+  }));
+  caixa.querySelectorAll("[data-cancelar-au]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    const id = Number(b.dataset.cancelarAu);
+    if (confirm(`Cancelar a execução nº ${id} antes de começar?`)) pedir("auto_cancelar", { id }, "Cancelar execução nº " + id, () => desenharAutomacoes());
+  }));
 }
 
 // ---------------- Backups (somente Administrador) ----------------
@@ -3073,7 +3709,7 @@ function desenharConfiguracoes(destino = {}) {
       corpo.innerHTML = `<div class="superficie bloco" style="min-height:0"><div class="linha"><h3 class="sec">Contas da nuvem</h3><span class="esp"></span><button class="btn primario" id="us-novo">Nova conta</button></div>
         <div class="tabela-caixa"><table><thead><tr><th>Usuário</th><th>Perfil</th><th>Áreas</th><th>Situação</th><th>Último acesso</th><th></th></tr></thead><tbody>
         ${lista.map((u, k) => `<tr><td>${esc(u.usuario)}</td><td>${esc(u.papel)}</td><td>${u.papel === "Administrador" ? "Todas" : u.areas ? esc(u.areas.join(", ") || "nenhuma") : "Padrão do perfil"}</td><td style="color:${u.ativo ? COR.green : COR.red}">${u.ativo ? "Ativa" : "Desativada"}</td><td>${quandoLocal(u.ultimo_acesso)}</td><td><button class="btn" data-us="${k}">Editar</button></td></tr>`).join("")}</tbody></table></div>
-        <div class="mudo">As ações executadas no notebook seguem este perfil da nuvem (perfil, áreas e conta ativa). Exceção: agendar ou executar Automações exige também conta no servidor do notebook, porque é o servidor quem roda a fila.</div></div><div id="us-form"></div>`;
+        <div class="mudo">As ações executadas no notebook seguem este perfil da nuvem (perfil, áreas e conta ativa).</div></div><div id="us-form"></div>`;
       const form = (u) => {
         const novo = !u;
         $("us-form").innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">${novo ? "Nova conta" : "Editar " + esc(u.usuario)}</h3>
