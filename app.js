@@ -107,7 +107,7 @@ function encerrarTela(limpar = true) {
 
 async function sair() {
   const s = sessao;
-  sessao = null; base = null; pub = null; conversa = null; nuvemConversas = null;
+  sessao = null; base = null; pub = null; conversa = null; nuvemConversas = null; exportaPasta = undefined;
   fecharFiltroColuna(); estadoColunas.clear();
   encerrarTela();
   esquecerSessao();
@@ -117,7 +117,7 @@ async function sair() {
 }
 
 function sairComMotivo(msg) {
-  sessao = null; base = null; conversa = null; nuvemConversas = null;
+  sessao = null; base = null; conversa = null; nuvemConversas = null; exportaPasta = undefined;
   fecharFiltroColuna(); estadoColunas.clear();
   encerrarTela(false);
   esquecerSessao();
@@ -2047,7 +2047,7 @@ function desenharIndicadores() {
 // A coluna Arquivo fica oculta, como no app.
 const CAB_DISCIPLINA = ["RIR", "REV", "GRD", "AP", "RP", "Comentário", "Taxonomia sem revisão", "Status última conferência", "Status SIGEM",
   "Última REV postada", "Disciplina", "Arquivo", "Disciplina da taxonomia", "Validação da disciplina", "Situação da fonte", ...CAB_COMPLEMENTOS];
-function exportarDisciplina(disc) {
+function baixarDisciplina(disc) {
   const ordem = (r) => { const g = chaveGrd(r.raw[2]); return /^\d+$/.test(g) ? [0, Number(g), ""] : [1, 0, g]; };
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const lista = base.consulta.records.filter((r) => !r.conflict && r.raw[7] === disc)
@@ -2060,12 +2060,42 @@ function exportarDisciplina(disc) {
     [["Filtros", `Disciplina da pasta: ${disc} • registros consolidados (conflitos ficam de fora, como no app)`]],
     { aba: "CONSOLIDADO", ocultas: ["Arquivo"], altura: 32 });
 }
+// Exportações › Elétrica / Instrumentação na pasta de controle do OneDrive, como o app fazia
+// (<pasta de controle>\Exportacoes\<Disciplina>\<AAAA-MM-DD>): o notebook gera o arquivo com a mesma
+// função do app e grava na pasta do dia. Só para a conta habilitada no notebook: a ponte publica o
+// espelho "exportar:<usuario>", que só a própria conta lê, e confere a conta de novo no pedido.
+// As demais contas baixam o arquivo no navegador, como antes.
+const NOME_DISC = { "ELÉTRICA": "Elétrica", "INSTRUMENTAÇÃO": "Instrumentação" };
+let exportaPasta;   // undefined = ainda não lido nesta sessão • null = baixa no navegador • {pasta} = salva pelo notebook
+async function lerExportaPasta() {
+  try { const e = await lerEspelho("exportar:" + sessao.usuario); exportaPasta = e?.ativo ? e : null; }
+  catch { if (exportaPasta === undefined) exportaPasta = null; }   // sem rede: fica o download no navegador
+  return exportaPasta;
+}
+const pastaDoDia = () => { const a = new Date(), d = (n) => String(n).padStart(2, "0"); return `${a.getFullYear()}-${d(a.getMonth() + 1)}-${d(a.getDate())}`; };
+async function exportarDisciplina(disc) {
+  if (!podeExportar()) { aviso("Exportação não está habilitada no perfil Visualizador."); return; }
+  if (exportaPasta === undefined) await lerExportaPasta();
+  if (!exportaPasta) return baixarDisciplina(disc);
+  const nome = NOME_DISC[disc];
+  await lerNotebook();   // o sinal lido na entrada pode ter mais de 3 minutos
+  if (!notebookOnline()) {
+    if (confirm(`Exportar ${nome}\n\nO notebook está sem sinal, então o arquivo não pode ser salvo agora na pasta do OneDrive.\n\nBaixar no navegador?`)) baixarDisciplina(disc);
+    return;
+  }
+  const fim = await pedir("exportar_disciplina", { disciplina: disc }, `Exportar ${nome} para a pasta do OneDrive`, null, 9000);
+  if (!fim || ["RECUSADO", "FALHA", "EXPIRADO"].includes(fim.estado)) {
+    if (confirm(`${nome}: o arquivo não foi salvo na pasta do OneDrive.${fim?.mensagem ? "\n\n" + fim.mensagem : ""}\n\nBaixar no navegador?`)) baixarDisciplina(disc);
+  }
+}
 function desenharExportacoes() {
   const recs = base.consulta.records;
   const completa = [["Filtros", "Nenhum: todos os registros da base publicada"]];
+  const pasta = exportaPasta;
+  const destino = (disc) => `<div class="mudo pequeno">Salvo no OneDrive pelo notebook: ${esc((pasta.pasta || "pasta de controle").replace(/\\/g, " › "))} › ${NOME_DISC[disc]} › <span style="white-space:nowrap">${pastaDoDia()}</span></div>`;
   const itens = [
-    ["Exportações", "Elétrica", "Todas as ocorrências da pasta Elétrica, incluindo Telecom de origem elétrica.", "Consolidado_Eletrica", () => exportarDisciplina("ELÉTRICA")],
-    ["Exportações", "Instrumentação", "Todas as ocorrências da pasta Instrumentação, incluindo Telecom de origem instrumentação.", "Consolidado_Instrumentacao", () => exportarDisciplina("INSTRUMENTAÇÃO")],
+    ["Exportações", "Elétrica", "Todas as ocorrências da pasta Elétrica, incluindo Telecom de origem elétrica.", "Consolidado_Eletrica", () => exportarDisciplina("ELÉTRICA"), "ELÉTRICA"],
+    ["Exportações", "Instrumentação", "Todas as ocorrências da pasta Instrumentação, incluindo Telecom de origem instrumentação.", "Consolidado_Instrumentacao", () => exportarDisciplina("INSTRUMENTAÇÃO"), "INSTRUMENTAÇÃO"],
     ["Central de consulta", "Consulta completa", "Todos os registros da base publicada, com as colunas da Central de consulta.", "Consulta_completa", () => exportarExcel("Consulta_completa",
       ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
       (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]], completa)],
@@ -2091,11 +2121,14 @@ function desenharExportacoes() {
   ].filter(([area]) => permitido(area));
   $("conteudo").innerHTML = `<div class="pagina">
     ${secao("Exportações", "Arquivos do Excel (.xlsx), no mesmo formato do app, com os dados da base publicada • conforme as áreas do seu perfil")}
-    <div class="grade-3" data-tour="filtros">${itens.map(([area, titulo, desc, , ], i) => `<div class="superficie bloco" style="min-height:0;gap:8px">
-      <h3 class="sec">${titulo}</h3><div class="mudo">${desc}</div><div class="mudo pequeno">Área: ${area}</div>
-      <div><button class="btn primario" data-exp="${i}">${ico("export")}Exportar</button></div></div>`).join("")}</div>
+    <div class="grade-3" data-tour="filtros">${itens.map(([area, titulo, desc, , , disc], i) => `<div class="superficie bloco" style="min-height:0;gap:8px">
+      <h3 class="sec">${titulo}</h3><div class="mudo">${desc}</div>${disc && pasta ? destino(disc) : ""}<div class="mudo pequeno">Área: ${area}</div>
+      <div><button class="btn primario" data-exp="${i}">${ico("export")}${disc && pasta ? "Salvar no OneDrive" : "Exportar"}</button></div></div>`).join("")}</div>
     <div class="mudo">Também é possível exportar só o resultado filtrado pelo botão <b>Exportar filtro</b> em cada área. O arquivo abre direto no Excel.</div></div>`;
   $("conteudo").querySelectorAll("[data-exp]").forEach((b) => (b.onclick = () => itens[Number(b.dataset.exp)][4]()));
+  // A cada visita confere (uma leitura pequena) se a conta salva no OneDrive e redesenha se mudou.
+  const antes = JSON.stringify(exportaPasta ?? null);
+  lerExportaPasta().then(() => { if (atual === "Exportações" && JSON.stringify(exportaPasta ?? null) !== antes) desenharExportacoes(); });
 }
 
 // =====================================================================================
@@ -2124,12 +2157,14 @@ const ESTADO_PEDIDO = { PENDENTE: COR.gold, EXECUTANDO: COR.blue, "CONCLUÍDO": 
 const NOME_PEDIDO = { consolidar: "Consolidação", backup_criar: "Backup", backup_verificar: "Verificação de backup",
   plan_salvar: "Atividade do planejamento", plan_comentar: "Comentário no planejamento", plan_lido: "Avisos do planejamento",
   auto_plano: "Agendamento de automação", auto_executar: "Execução de automação", auto_cancelar: "Cancelamento de automação",
-  auto_email: "Envio por e-mail", auto_teste: "E-mail de teste", conferencia: "Visualizar conferência" };
+  auto_email: "Envio por e-mail", auto_teste: "E-mail de teste", conferencia: "Visualizar conferência",
+  exportar_disciplina: "Exportação por disciplina" };
 const nomePedido = (t) => NOME_PEDIDO[t] || t;
 
 // Envia o pedido e acompanha, mostrando a etapa informada pelo notebook. Consolidação pode levar
 // alguns minutos (até 15 min de acompanhamento); os demais, até 3 min. Depois segue em "Meus pedidos".
-async function pedir(tipo, dados, rotulo, aoConcluir) {
+// duracao: tempo do aviso final (mensagens longas, como o caminho do arquivo salvo, pedem mais tempo).
+async function pedir(tipo, dados, rotulo, aoConcluir, duracao = 4500) {
   const limite = tipo === "consolidar" ? 15 * 60000 : 180000;
   if (!notebookOnline() && !confirm(`${rotulo}\n\nO notebook parece desligado. O pedido fica na fila por até 2 horas e só é executado quando ele ligar. Enviar mesmo assim?`)) return null;
   let p;
@@ -2153,7 +2188,7 @@ async function pedir(tipo, dados, rotulo, aoConcluir) {
   }
   painel.remove();
   if (!fim) { aviso(`Pedido nº ${p.id} continua na fila. Acompanhe em Configurações › Meus pedidos.`); return p; }
-  aviso(`${fim.estado === "CONCLUÍDO" ? "✓" : "✗"} ${fim.mensagem || fim.estado}`);
+  aviso(`${fim.estado === "CONCLUÍDO" ? "✓" : "✗"} ${fim.mensagem || fim.estado}`, duracao);
   if (fim.estado === "CONCLUÍDO" && aoConcluir) await aoConcluir(fim);
   return fim;
 }
