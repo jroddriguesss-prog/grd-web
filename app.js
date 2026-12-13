@@ -3128,7 +3128,7 @@ function auEmailsHtml(a, emails, admin) {
   const pl = a.email.planilha || {};
   const planilha = !pl.configurada ? `<span style="color:${COR.gold}">● Planilha de controle não configurada no notebook: e-mails com anexo não saem</span>`
     : !pl.existe ? `<span style="color:${COR.gold}">● Planilha de controle ${esc(pl.nome)} não encontrada agora (rede ou VPN?)</span>`
-    : `<span>● Planilha de controle: <b>${esc(pl.nome)}</b>, gravada ${esc(auQuando(pl.gravada_em))}</span>`;
+    : `<span>● Planilha de controle: <b>${esc(pl.nome)}</b>, gravada ${esc(auQuando(pl.gravada_em))}; vai anexada só com o último envio de cada taxonomia</span>`;
   return `<div class="superficie bloco" style="min-height:0">
       <div class="linha" style="gap:8px;flex-wrap:wrap"><h3 class="sec">E-mails programados</h3><span class="esp"></span>
         ${admin ? `<button class="btn primario" id="au-novo-email">+ Novo e-mail programado</button>` : ""}</div>
@@ -3172,7 +3172,8 @@ function auLinhaPlano(p, gestor, admin) {
 
 function auLinhaEmail(p, admin) {
   const e = p.email || {}, u = p.ultimo, por = e.textos_por_horario || [];
-  const anexo = { nenhum: "sem anexo", planilha: "planilha anexada como está", planilha_atualizada: "planilha atualizada e anexada" }[e.anexo] || "";
+  const anexo = { nenhum: "sem anexo", planilha: "planilha (último envio) anexada como está",
+    planilha_atualizada: "planilha atualizada e anexada (último envio)" }[e.anexo] || "";
   return `<tr data-pl="${p.id}"${p.id === au.plano ? ' class="sel"' : ""} title="Clique para ver só os envios deste e-mail">
     <td class="au-quebra"><b>${esc(p.nome)}</b><div class="au-sub">${fmt(e.destinatarios)} destinatário(s)${e.copias ? ` + ${fmt(e.copias)} em cópia` : ""} • ${esc(anexo)}${e.consolidar ? " • consolida antes" : ""}</div>${p.nota ? `<div class="au-nota">${esc(p.nota)}</div>` : ""}</td>
     <td class="au-quebra" data-rotulo="Quando">${esc(p.quando)}<div class="au-sub">${por.length ? "texto próprio às " + esc(por.join(", ")) : "mesmo texto em todos os horários"} • tolerância de ${auJanela(p.janela)}</div></td>
@@ -3320,7 +3321,8 @@ function auEmailFormHtml(a, f) {
     <h4 class="au-h4">Texto por horário <span class="mudo">(opcional)</span></h4>
     <div class="au-variacoes">${variacoes}</div>
     <h4 class="au-h4">Anexo e cuidados</h4>
-    <div class="form-grade"><label>Anexo${sel("ef-anexo", c.anexos, f.anexo)}</label><label>Se a consolidação ou a planilha falhar${sel("ef-falhar", c.se_falhar, f.se_falhar)}</label></div>
+    <div class="form-grade au-anexo-grade"><label>Anexo${sel("ef-anexo", c.anexos, f.anexo)}</label><label>Se a consolidação ou a planilha falhar${sel("ef-falhar", c.se_falhar, f.se_falhar)}</label></div>
+    <div class="mudo">A planilha vai só com o último envio de cada taxonomia (o mesmo filtro da Consulta: a GRD mais recente de cada uma, mesmo com REV menor), num arquivo novo com a aba FILTRO. A planilha de controle não muda.</div>
     <label class="chk"><input type="checkbox" id="ef-consolidar"${f.consolidar ? " checked" : ""}> Consolidar e publicar a base antes de enviar (números e planilha da hora)</label>
     <label class="chk"><input type="checkbox" id="ef-resumo"${f.resumo ? " checked" : ""}> Incluir o resumo da base no corpo (situação, aprovados, reprovados e tabela por disciplina)</label>
     <label class="chk"><input type="checkbox" id="ef-ativo"${f.ativo ? " checked" : ""}> Ativo</label>
@@ -3336,8 +3338,10 @@ function auEmailPrevia(a, f) {
   const h = hs.includes(f.previa) ? f.previa : hs[0], prog = auAgora();
   prog.setHours(Number(h.slice(0, 2)), Number(h.slice(3)), 0, 0);
   const pl = a.email.planilha || {};
-  const nota = f.anexo === "planilha" ? `Planilha anexada como está (última gravação: ${emQuando(pl.gravada_em)}).`
-    : f.anexo === "planilha_atualizada" ? "Power Query atualizado (no envio, aqui entram o tempo e as linhas de cada tabela)." : "";
+  // Mesma frase do notebook (executor_automacoes.etapa_email); a quantidade de linhas só existe no envio.
+  const filtro = " Anexo só com o último envio de cada taxonomia (a GRD mais recente): no envio, aqui entra o número de linhas.";
+  const nota = f.anexo === "planilha" ? `Planilha anexada como está (última gravação: ${emQuando(pl.gravada_em)}).${filtro}`
+    : f.anexo === "planilha_atualizada" ? `Power Query atualizado (no envio, aqui entram o tempo e as linhas de cada tabela).${filtro}` : "";
   const cfg = { assunto: f.assunto.replace(/\s+/g, " ").trim(), texto: f.texto.trim(), resumo: f.resumo, por_horario: {} };
   for (const [k, v] of Object.entries(f.por_horario)) cfg.por_horario[k] = { assunto: v.assunto.replace(/\s+/g, " ").trim(), texto: v.texto.trim() };
   const [assunto, html] = emMontar(cfg, hs, emResumoSite(), prog, prog, { notaPlanilha: nota });
@@ -3347,7 +3351,7 @@ function auEmailPrevia(a, f) {
     <div class="mudo">Com os números da base publicada agora; no envio, o notebook usa os números da hora.</div>
     <div class="au-email"><div class="au-email-cab"><div><span class="mudo">De:</span> conta do Outlook do notebook</div>
       <div><span class="mudo">Para:</span> ${para ? `${para} endereço(s)` : '<span style="color:var(--red)">nenhum ainda</span>'}${cc ? ` • <span class="mudo">Cópia:</span> ${cc}` : ""}</div>
-      <div><span class="mudo">Assunto:</span> <b>${esc(assunto)}</b></div><div><span class="mudo">Anexo:</span> ${esc(anexo)}</div></div>
+      <div><span class="mudo">Assunto:</span> <b>${esc(assunto)}</b></div><div><span class="mudo">Anexo:</span> ${esc(anexo)}${f.anexo === "nenhum" ? "" : ' <span class="mudo">(só o último envio de cada taxonomia)</span>'}</div></div>
       <iframe class="au-email-corpo" id="ef-corpo" title="Prévia do corpo do e-mail" sandbox="allow-same-origin" srcdoc="${esc(auEmailDoc(html))}"></iframe></div>`;
 }
 // Corpo do e-mail num quadro isolado (sem scripts e sem o estilo do site): aparece como no Outlook.
@@ -3377,7 +3381,7 @@ function auAjustarCorpo() {
 
 function auTesteHtml(p) {
   return `<div class="superficie bloco au-form" style="min-height:0;gap:8px"><h3 class="sec">Enviar teste de “${esc(p.nome)}”</h3>
-    <div class="mudo">Vai só para a conta do Outlook do notebook: os destinatários não recebem. Não consolida nem atualiza a planilha; se o e-mail tiver anexo, vai a planilha como está. O assunto começa com [TESTE].</div>
+    <div class="mudo">Vai só para a conta do Outlook do notebook: os destinatários não recebem. Não consolida nem atualiza a planilha; se o e-mail tiver anexo, vai a planilha como está, só com o último envio de cada taxonomia. O assunto começa com [TESTE].</div>
     <label class="au-curto">Usar o texto do horário<select id="et-horario">${p.horarios.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("")}<option value="">Agora (como no envio manual)</option></select></label>
     <div class="linha" style="gap:8px"><button class="btn primario" id="et-ok">${ico("mail")}Enviar teste</button><button class="btn" id="et-fechar">Fechar</button></div></div>`;
 }

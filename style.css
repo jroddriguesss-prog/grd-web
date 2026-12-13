@@ -797,6 +797,8 @@ button.evento:hover{border-color:var(--amber)}
 .au-form-email textarea{width:100%;resize:vertical;font:inherit;line-height:1.45}
 .au-form-email .au-email-dest{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media (max-width:600px){.au-form-email .au-email-dest{grid-template-columns:1fr}}
+/* Opções do anexo com texto longo ("Planilha de controle (último envio), atualizada antes…"): uma embaixo da outra. */
+.au-form-email .au-anexo-grade{grid-template-columns:minmax(0,1fr)}
 /* lista de e-mails: a tabela cabe na largura e os seis botões quebram em duas linhas */
 @media (min-width:821px){.au-planos-email .au-acoes{flex-wrap:wrap;max-width:262px;margin-left:auto}}
 .au-vars{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
