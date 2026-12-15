@@ -970,3 +970,12 @@ body.volt-aberto .aviso{max-width:min(360px,calc(100vw - 500px))}
 .alertas-lidos{display:grid;gap:8px}
 .alertas-lidos>summary{cursor:pointer;color:var(--muted);padding:4px 0;margin-bottom:6px}
 .alertas-lidos[open]>summary{margin-bottom:8px}
+/* Pendências: ajustes manuais */
+.pend-ajustes{flex-wrap:wrap;gap:8px;align-items:center}
+.pend-painel{display:grid;gap:8px;padding:12px;max-width:1080px}
+.pend-painel label{display:grid;gap:4px}
+.pend-painel textarea{width:100%;resize:vertical}
+.pend-form{padding:0}
+.pend-ajustes-lista{display:grid;gap:6px;max-height:320px;overflow:auto}
+.pend-ajuste{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:7px 9px;border:1px solid var(--line);border-radius:8px}
+.pend-ajuste>div{min-width:0;overflow-wrap:anywhere}

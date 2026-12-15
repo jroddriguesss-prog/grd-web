@@ -238,6 +238,7 @@ const ICONES = {
   sino: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.8 2H4.2z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M7 12l3 3 7-7"/>',
   cross: '<circle cx="12" cy="12" r="9"/><path d="M8 8l8 8M16 8l-8 8"/>',
+  plus: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M7.5 12h9"/>',
   database: '<ellipse cx="12" cy="6" rx="9" ry="3"/><path d="M3 6v12M21 6v12"/><path d="M3 15c0 1.7 4 3 9 3s9-1.3 9-3"/><path d="M3 18c0 1.7 4 3 9 3s9-1.3 9-3"/>',
   files: '<rect x="7" y="3" width="13" height="18" rx="1"/><path d="M4 6v12"/><path d="M10 9h7M10 13h7"/>',
   layers: '<path d="M2 8l10-5 10 5-10 5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17l9 5 9-5"/>',
@@ -2118,11 +2119,11 @@ async function exportarLote() {
   }
 }
 
-const CATEGORIAS = ["Reprovação atual", "Recusa no SIGEM", "Em análise atual", "Status atual a revisar", "Divergência de disciplina", "Disciplina não identificada",
+const CATEGORIAS = ["Reprovação atual", "Recusa no SIGEM", "Adicionada manualmente", "Em análise atual", "Status atual a revisar", "Divergência de disciplina", "Disciplina não identificada",
   "Chave conflitante", "Erro de leitura", "Ausente pendente", "Validação da fonte", "Varredura incompleta"];
 // Pendência operacional = o que AINDA está reprovado (última GRD do documento, entre todas as revisões)
 // ou recusado no SIGEM. Em análise e status a revisar continuam consultáveis nas próprias categorias.
-const OPERACIONAIS = ["Reprovação atual", "Recusa no SIGEM"];
+const OPERACIONAIS = ["Reprovação atual", "Recusa no SIGEM", "Adicionada manualmente"];
 // Mesmo documento = disciplina + CÓDIGO DO RELATÓRIO + TAG (Tabela de Codificação dos Relatórios,
 // ET-5290.00-22000-912-1LV-001): taxonomia C1N_RNEST_U12_<WBS>_<DISC>_<CÓDIGO>_<TAG>. Ignora a WBS e a
 // pontuação, que às vezes são digitadas diferente (".3.1.1.1", "CN1", "213_SE" x "213-SE").
@@ -2174,13 +2175,58 @@ function pendenciasSite() {
   for (const d of base.deliveries || []) {
     if (d.state !== "RECUSADO SIGEM" || !d.record) continue;
     const r = d.record;
-    lista.push({ category: "Recusa no SIGEM", discipline: r.raw[7], grd: padGrd(r.raw[2]), tax: r.raw[0], tag: r.tag,
+    lista.push({ category: "Recusa no SIGEM", docBase: baseDe(r), discipline: r.raw[7], grd: padGrd(r.raw[2]), tax: r.raw[0], tag: r.tag,
       status: d.sigem_status || "RECUSADO SIGEM", comment: r.raw[5] || "", detail: `Aprovado na última GRD (REV ${r.raw[1] ?? "—"}), mas recusado no SIGEM. ${d.reason || ""}`.trim(), path: r.path });
   }
   const res = { lista, retiradas };
   pendCache.set(base, res);
   return res;
 }
+
+// ---------- Ajustes manuais (tabela pendencias_ajustes na nuvem, iguais para toda a equipe) ----------
+// remover: esconde a pendência daquele documento (disciplina|código|TAG) naquela GRD; reprovação nova em
+// outra GRD volta a aparecer. adicionar: põe um documento na lista. Desfazer = apagar o ajuste.
+let ajustesPend = { estado: "nao-carregado", itens: [] };
+const PODE_AJUSTAR_PEND = () => ["Administrador", "Supervisor"].includes(sessao?.papel);
+const grdsChave = (g) => String(g ?? "").split(",").map((x) => chaveGrd(x)).filter(Boolean).sort().join(",");
+const chavePend = (p) => chaveDocumento(p.docBase || (Array.isArray(p.identity) && p.identity[0]) || p.tax);
+async function carregarAjustesPend() {
+  try {
+    const itens = await api("GET", "/rest/v1/pendencias_ajustes?select=id,acao,chave,grd,taxonomia,rev,disciplina,motivo,usuario,criado_em&order=criado_em.desc&limit=5000");
+    ajustesPend = { estado: "ok", itens: Array.isArray(itens) ? itens : [] };
+  } catch (e) {
+    ajustesPend = { estado: e && e.status === 404 ? "sem-tabela" : "erro", itens: [] };
+  }
+}
+const quandoAjuste = (a) => { const d = new Date(a.criado_em); return isNaN(d) ? "" : d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); };
+// Lista final da Central: regra automática + ajustes manuais.
+function pendenciasFinais() {
+  const { lista, retiradas } = pendenciasSite();
+  const remov = new Map(ajustesPend.itens.filter((a) => a.acao === "remover").map((a) => [`${a.chave}#${grdsChave(a.grd)}`, a]));
+  const removidas = [], final = [];
+  for (const p of lista) {
+    const a = OPERACIONAIS.includes(p.category) ? remov.get(`${chavePend(p)}#${grdsChave(p.grd)}`) : null;
+    if (a) removidas.push({ ...p, ajuste: a }); else final.push(p);
+  }
+  for (const a of ajustesPend.itens.filter((x) => x.acao === "adicionar")) {
+    const s = String(separarRevisao(a.taxonomia || "", a.rev || "")[0]).split("_");
+    final.push({ category: "Adicionada manualmente", discipline: a.disciplina || "Não identificada", grd: a.grd ? padGrd(chaveGrd(a.grd)) : "",
+      tax: a.taxonomia, tag: s.length > 6 ? s.slice(6).join("_") : "", status: "MANUAL", comment: a.motivo,
+      detail: `Adicionada manualmente por ${a.usuario || "—"} em ${quandoAjuste(a)}${a.rev ? ` • REV ${a.rev}` : ""}. Motivo: ${a.motivo}`, ajuste: a });
+  }
+  return { lista: final, retiradas, removidas };
+}
+async function gravarAjustePend(corpo) {
+  await api("POST", "/rest/v1/pendencias_ajustes", corpo, "return=minimal");
+  await carregarAjustesPend();
+}
+async function desfazerAjustePend(id) {
+  await api("DELETE", `/rest/v1/pendencias_ajustes?id=eq.${Number(id)}`);
+  await carregarAjustesPend();
+}
+const erroAjuste = (e) => (e && e.status === 404 ? "A tabela de ajustes ainda não existe na nuvem (falta executar o fase8_pendencias_ajustes.sql)."
+  : e && (e.status === 401 || e.status === 403) ? "Seu perfil não pode ajustar pendências (só Administrador e Supervisor), ou a área está em manutenção."
+  : e && e.status === 409 ? "Esse ajuste já existe." : "Não foi possível gravar na nuvem: " + (e?.message || "erro desconhecido"));
 
 function desenharPendencias({ categoria = "Operacionais" } = {}) {
   $("conteudo").innerHTML = `<div class="pagina" style="gap:9px">
@@ -2192,18 +2238,114 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
       <button class="btn primario" id="p-ir">${ico("search")}Filtrar</button>
       <button class="btn" id="p-limpar">Limpar filtros</button>
     </div>
+    <div class="linha pend-ajustes" id="p-ajustes"></div>
+    <div class="superficie pend-painel" id="p-painel" hidden></div>
     <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botaoExportar("Pendencias")}</div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre></div>`;
+  const pode = PODE_AJUSTAR_PEND();
+  let selecionada = null;
+  const painel = $("p-painel");
+  const fecharPainel = () => { painel.hidden = true; painel.innerHTML = ""; };
+  // Barra dos ajustes manuais: remover a selecionada, adicionar, ver/desfazer os ajustes.
+  const barra = () => {
+    const n = ajustesPend.itens.length, est = ajustesPend.estado;
+    const removivel = selecionada && OPERACIONAIS.includes(selecionada.category) && selecionada.category !== "Adicionada manualmente";
+    $("p-ajustes").innerHTML = (pode ? `<button class="btn" id="p-remover" ${removivel && est === "ok" ? "" : "disabled"} title="Selecione uma pendência na tabela">${ico("cross")}Remover da lista</button>
+      <button class="btn" id="p-adicionar" ${est === "ok" ? "" : "disabled"}>${ico("plus")}Adicionar pendência</button>` : "")
+      + `<button class="btn" id="p-ver-ajustes" ${est === "ok" ? "" : "disabled"}>Ajustes manuais (${fmt(n)})</button>`
+      + `<span class="mudo">${est === "carregando" || est === "nao-carregado" ? "Carregando ajustes manuais…" : est === "sem-tabela" ? "Ajustes manuais ainda não ativados na nuvem." : est === "erro" ? "Ajustes manuais indisponíveis (sem conexão com a nuvem)." : pode ? "Remover e adicionar valem para toda a equipe e exigem um motivo." : ""}</span>`;
+    const rem = $("p-remover"), add = $("p-adicionar"), ver = $("p-ver-ajustes");
+    if (rem) rem.onclick = formRemover;
+    if (add) add.onclick = formAdicionar;
+    if (ver) ver.onclick = verAjustes;
+  };
+  const executar = async (botao, acao) => {
+    botao.disabled = true;
+    try { await acao(); fecharPainel(); aplicar(0); }
+    catch (e) { aviso(erroAjuste(e), 7000); botao.disabled = false; }
+  };
+  function formRemover() {
+    const p = selecionada; if (!p) return;
+    painel.hidden = false;
+    painel.innerHTML = `<h3 class="sec">Remover da lista de pendências</h3>
+      <div class="mudo">${esc(p.tax)} • ${esc(p.category)} • GRD ${esc(p.grd)}<br>Some da lista para toda a equipe. Se o documento for reprovado de novo em outra GRD, volta a aparecer. Dá para desfazer em "Ajustes manuais".</div>
+      <label>Motivo (obrigatório)<textarea id="pa-motivo" rows="2" maxlength="500" placeholder="Ex.: aprovado no SIGEM em 10/12; reprovação já tratada com a fiscalização"></textarea></label>
+      <div class="linha"><button class="btn primario" id="pa-ok">Remover</button><button class="btn" id="pa-cancelar">Cancelar</button></div>`;
+    $("pa-cancelar").onclick = fecharPainel;
+    $("pa-ok").onclick = () => {
+      const motivo = $("pa-motivo").value.trim();
+      if (motivo.length < 3) { aviso("Escreva o motivo da remoção."); return; }
+      executar($("pa-ok"), () => gravarAjustePend({ acao: "remover", chave: chavePend(p), grd: grdsChave(p.grd), taxonomia: String(p.tax || "").slice(0, 300),
+        rev: String((Array.isArray(p.identity) && p.identity[1]) || "").slice(0, 20), disciplina: String(p.discipline || "").slice(0, 40), motivo }));
+    };
+    $("pa-motivo").focus();
+  }
+  function formAdicionar() {
+    painel.hidden = false;
+    painel.innerHTML = `<h3 class="sec">Adicionar pendência manualmente</h3>
+      <div class="filtros pend-form">
+        <label style="flex:2">Taxonomia (obrigatória)<input id="pa-tax" list="pa-sug" maxlength="300" placeholder="C1N_RNEST_U12_…"></label>
+        <label>REV<input id="pa-rev" maxlength="20" style="max-width:80px"></label>
+        <label>GRD<input id="pa-grd" maxlength="40" style="max-width:110px" placeholder="00123"></label>
+        <label>Disciplina<select id="pa-disc">${opcoes(["ELÉTRICA", "INSTRUMENTAÇÃO", "Não identificada"])}</select></label>
+      </div>
+      <datalist id="pa-sug"></datalist>
+      <div class="mudo" id="pa-info">Digite a taxonomia: se ela existir na base, REV, GRD e disciplina são preenchidas com a última GRD.</div>
+      <label>Motivo (obrigatório)<textarea id="pa-motivo" rows="2" maxlength="500" placeholder="Ex.: fiscalização pediu nova emissão; aguardando correção"></textarea></label>
+      <div class="linha"><button class="btn primario" id="pa-ok">Adicionar</button><button class="btn" id="pa-cancelar">Cancelar</button></div>`;
+    $("pa-cancelar").onclick = fecharPainel;
+    const recs = base.consulta.records;
+    let atrasoSug;
+    $("pa-tax").addEventListener("input", () => {
+      clearTimeout(atrasoSug);
+      atrasoSug = setTimeout(() => {
+        const t = $("pa-tax").value.trim().toUpperCase();
+        if (t.length < 4) return;
+        const achados = recs.filter((r) => String(r.raw[0]).toUpperCase().includes(t)).slice(0, 400);
+        $("pa-sug").innerHTML = [...new Set(achados.map((r) => r.raw[0]))].slice(0, 30).map((x) => `<option value="${esc(x)}">`).join("");
+        const exatos = recs.filter((r) => String(r.raw[0]).toUpperCase() === t);
+        if (!exatos.length) { $("pa-info").textContent = "Taxonomia não encontrada na base: confira a digitação (pode adicionar mesmo assim)."; return; }
+        const ult = exatos.reduce((a, r) => (Number(chaveGrd(r.raw[2])) || 0) > (Number(chaveGrd(a.raw[2])) || 0) ? r : a);
+        $("pa-rev").value = String(ult.raw[1] ?? ""); $("pa-grd").value = padGrd(chaveGrd(ult.raw[2]));
+        if (["ELÉTRICA", "INSTRUMENTAÇÃO"].includes(ult.raw[7])) $("pa-disc").value = ult.raw[7];
+        $("pa-info").textContent = `Na base: última GRD ${padGrd(chaveGrd(ult.raw[2]))} • REV ${ult.raw[1] ?? "—"} • ${ult.per_grd}.`;
+      }, 250);
+    });
+    $("pa-ok").onclick = () => {
+      const tax = $("pa-tax").value.trim(), rev = $("pa-rev").value.trim(), motivo = $("pa-motivo").value.trim();
+      if (tax.length < 5) { aviso("Informe a taxonomia."); return; }
+      if (motivo.length < 3) { aviso("Escreva o motivo."); return; }
+      executar($("pa-ok"), () => gravarAjustePend({ acao: "adicionar", chave: chaveDocumento(separarRevisao(tax, rev)[0]), grd: grdsChave($("pa-grd").value),
+        taxonomia: tax, rev, disciplina: $("pa-disc").value, motivo }));
+    };
+    $("pa-tax").focus();
+  }
+  function verAjustes() {
+    painel.hidden = false;
+    const itens = ajustesPend.itens;
+    painel.innerHTML = `<div class="linha"><h3 class="sec">Ajustes manuais (${fmt(itens.length)})</h3><span class="esp"></span><button class="btn" id="pa-cancelar">Fechar</button></div>
+      ${itens.length ? `<div class="pend-ajustes-lista">${itens.map((a) => `<div class="pend-ajuste">
+        <div><b>${a.acao === "remover" ? "Removida" : "Adicionada"}</b> • ${esc(a.taxonomia || a.chave)}${a.grd ? ` • GRD ${esc(a.grd.split(",").map(padGrd).join(", "))}` : ""}${a.rev ? ` • REV ${esc(a.rev)}` : ""}
+        <div class="mudo">${esc(a.usuario || "—")} em ${esc(quandoAjuste(a))} • Motivo: ${esc(a.motivo)}</div></div>
+        ${pode ? `<button class="btn" data-desfazer="${Number(a.id)}">Desfazer</button>` : ""}</div>`).join("")}</div>` : `<div class="mudo">Nenhum ajuste manual.</div>`}`;
+    $("pa-cancelar").onclick = fecharPainel;
+    painel.querySelectorAll("[data-desfazer]").forEach((b) => (b.onclick = () => {
+      if (confirm("Desfazer este ajuste? Vale para toda a equipe.")) executar(b, () => desfazerAjustePend(b.dataset.desfazer)).then(verAjustes);
+    }));
+  }
   const aplicar = (pag = 0) => {
     const c = $("p-cat").value, d = $("p-disc").value, tm = dobrar($("p-termo").value.trim());
-    const { lista: todas, retiradas } = pendenciasSite();
+    const { lista: todas, retiradas, removidas } = pendenciasFinais();
     const passa = (p) => (d === "Todas" || p.discipline === d)
       && (!tm || [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail].some((v) => dobrar(v).includes(tm)));
     const lista = todas.filter((p) => (c === "Todas" || (c === "Operacionais" && OPERACIONAIS.includes(p.category)) || c === p.category) && passa(p));
     const ret = ["Todas", "Operacionais", "Reprovação atual"].includes(c) ? retiradas.filter(passa) : [];
     $("contagem").innerHTML = `${fmt(lista.length)} ${c === "Operacionais" ? "pendência(s): reprovadas na última GRD ou recusadas no SIGEM" : "alerta(s) no filtro"}`
-      + (ret.length ? ` • <a href="#" id="p-retiradas">${fmt(ret.length)} reprovação(ões) fora da lista: documento já aprovado</a>` : "");
+      + (ret.length ? ` • <a href="#" id="p-retiradas">${fmt(ret.length)} reprovação(ões) fora da lista: documento já aprovado</a>` : "")
+      + (removidas.filter(passa).length && c !== "Adicionada manualmente" ? ` • <a href="#" id="p-removidas">${fmt(removidas.filter(passa).length)} removida(s) manualmente</a>` : "");
+    const verRem = $("p-removidas");
+    if (verRem) verRem.onclick = (e) => { e.preventDefault(); verAjustes(); painel.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
     const verRet = $("p-retiradas");
     if (verRet) verRet.onclick = (e) => {
       e.preventDefault();
@@ -2215,14 +2357,19 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
     tabela(["Categoria", "Disciplina", "GRD", "TAG", "Status", "Taxonomia completa", "Comentário"], lista,
       (p) => [[p.category], [p.discipline], [p.grd], [p.tag || String(p.path || "").split(/[\\/]/).pop()], [p.status, 1], [p.tax], [p.comment]],
       pag, aplicar,
-      (p) => ($("detalhe").textContent = p ? `${p.tax || p.tag || p.category} | ${p.status} | GRD ${p.grd}\n${p.detail || ""}\nComentário: ${p.comment || "—"}` : "Selecione uma pendência."));
+      (p) => {
+        selecionada = p; barra();
+        $("detalhe").textContent = p ? `${p.tax || p.tag || p.category} | ${p.status} | GRD ${p.grd}\n${p.detail || ""}\nComentário: ${p.comment || "—"}` : "Selecione uma pendência.";
+      });
   };
   let atraso;
   $("p-termo").addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(() => aplicar(0), 250); });
   ["p-cat", "p-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   $("p-ir").onclick = () => aplicar(0);
   $("p-limpar").onclick = () => { limparColunas(); desenharPendencias(); };
+  if (ajustesPend.estado === "nao-carregado") ajustesPend.estado = "carregando";
   aplicar(0);
+  carregarAjustesPend().then(() => { if ($("p-ajustes")) aplicar(0); });
 }
 
 // ---------------- Demais áreas (somente leitura, com os dados publicados) ----------------
@@ -2601,7 +2748,7 @@ function desenharExportacoes() {
       ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
       (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]], completa)],
     ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarExcel("Pendencias",
-      ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], pendenciasSite().lista,(p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail], completa)],
+      ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], pendenciasFinais().lista, (p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail], completa)],
     ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarExcel("Envio_SIGEM",
       ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], base.deliveries || [],
       (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, revPostada(d.record), d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
