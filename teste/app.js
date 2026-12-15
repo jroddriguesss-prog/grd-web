@@ -4623,6 +4623,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").ca
 // GitHub Pages recarimba todos eles a cada publicação (até a do site de teste), sem nada ter mudado.
 // Só avisa quando a versão no ar é MAIS NOVA que a aberta (durante uns minutos depois de publicar, partes
 // do GitHub ainda respondem a anterior). Não recarrega sozinho, para ninguém perder o que está digitando.
+// Validado no site de teste em 15/12/2026: publicação sem mudança não avisa; mudança real avisa.
 // =====================================================================================
 let versaoAberta = null, versaoChecada = 0;
 async function impressaoSite() {
