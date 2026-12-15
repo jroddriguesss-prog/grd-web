@@ -2224,7 +2224,7 @@ async function desfazerAjustePend(id) {
   await api("DELETE", `/rest/v1/pendencias_ajustes?id=eq.${Number(id)}`);
   await carregarAjustesPend();
 }
-const erroAjuste = (e) => (e && e.status === 404 ? "A tabela de ajustes ainda não existe na nuvem (falta executar o fase8_pendencias_ajustes.sql)."
+const erroAjuste = (e) => (e && e.status === 404 ? "A tabela de ajustes ainda não existe na nuvem (falta executar o fase8_pendencias_e_grds.sql)."
   : e && (e.status === 401 || e.status === 403) ? "Seu perfil não pode ajustar pendências (só Administrador e Supervisor), ou a área está em manutenção."
   : e && e.status === 409 ? "Esse ajuste já existe." : "Não foi possível gravar na nuvem: " + (e?.message || "erro desconhecido"));
 
@@ -2508,10 +2508,75 @@ async function comSecao(area, nome, titulo, sub, desenhar) {
 }
 
 // Emissões (qt_operacional.EmissionsPage), consulta.
+// ---------- Registro de GRDs (tabela grd_registro na nuvem, preenchida à mão pela equipe) ----------
+let grdReg = { estado: "nao-carregado", itens: [] };
+const SITUACOES_GRD = ["Emitida", "Utilizada", "Cancelada"];
+const DISC_GRD = ["ELÉTRICA", "INSTRUMENTAÇÃO", "TELECOM", "OUTRA"];
+const podeRegistrarGrd = () => ["Administrador", "Supervisor", "Operador"].includes(sessao?.papel);
+const podeExcluirGrd = () => ["Administrador", "Supervisor"].includes(sessao?.papel);
+async function carregarGrdReg() {
+  try {
+    const itens = await api("GET", "/rest/v1/grd_registro?select=*&order=numero.desc&limit=20000");
+    grdReg = { estado: "ok", itens: Array.isArray(itens) ? itens : [] };
+  } catch (e) {
+    grdReg = { estado: e && e.status === 404 ? "sem-tabela" : "erro", itens: [] };
+  }
+}
+const erroGrdReg = (e) => (e && e.status === 404 ? "O registro de GRDs ainda não existe na nuvem (falta executar o fase8_pendencias_e_grds.sql)."
+  : e && (e.status === 401 || e.status === 403) ? "Seu perfil não pode alterar o registro de GRDs, ou a área Emissões está em manutenção."
+  : e && e.status === 409 ? "Já existe registro para esse número de GRD." : "Não foi possível gravar na nuvem: " + (e?.message || "erro desconhecido"));
+const grdsNaBase = () => new Set(base.consulta.records.map((r) => chaveGrd(r.raw[2])).filter((g) => /^\d+$/.test(g)).map(Number));
+const dataBr = (d) => (d && /^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(0, 10).split("-").reverse().join("/") : "");
+const hojeIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function formGrd(painel, item, proximo, aoSalvar) {
+  const novo = !item, x = item || { numero: proximo, disciplina: "ELÉTRICA", data_emissao: hojeIso(), descricao: "", caminho: "", situacao: "Emitida", observacao: "" };
+  painel.hidden = false;
+  painel.innerHTML = `<h3 class="sec">${novo ? "Registrar GRD emitida" : "Editar GRD " + padGrd(x.numero)}</h3>
+    <div class="filtros pend-form">
+      <label>GRD nº<input id="gr-num" type="number" min="1" max="999999" value="${esc(x.numero ?? "")}" ${novo ? "" : "disabled"} style="max-width:120px"></label>
+      ${novo ? `<label title="Para registrar uma faixa de números de uma vez">Até o nº (opcional)<input id="gr-ate" type="number" min="1" max="999999" style="max-width:120px"></label>` : ""}
+      <label>Disciplina<select id="gr-disc">${opcoes(DISC_GRD, x.disciplina || "ELÉTRICA")}</select></label>
+      <label>Data de emissão<input id="gr-data" type="date" value="${esc(x.data_emissao || "")}"></label>
+      <label>Situação<select id="gr-sit">${opcoes(SITUACOES_GRD, x.situacao)}</select></label>
+    </div>
+    <label>Descrição<input id="gr-desc" maxlength="300" value="${esc(x.descricao)}" placeholder="Ex.: RIR painéis SE-1200 • 12 documentos"></label>
+    <label>Caminho (pasta ou arquivo)<input id="gr-cam" maxlength="500" value="${esc(x.caminho)}" placeholder="Ex.: ...\\2. GRD's ONE DRIVE\\2. Elétrica\\GRD 00480-2026 - RIR"></label>
+    <label>Observação<textarea id="gr-obs" rows="2" maxlength="1000">${esc(x.observacao)}</textarea></label>
+    <div class="linha"><button class="btn primario" id="gr-ok">${novo ? "Registrar" : "Salvar"}</button><button class="btn" id="gr-cancelar">Cancelar</button></div>`;
+  $("gr-cancelar").onclick = () => { painel.hidden = true; painel.innerHTML = ""; };
+  $("gr-ok").onclick = async () => {
+    const corpo = { disciplina: $("gr-disc").value, data_emissao: $("gr-data").value || null, situacao: $("gr-sit").value,
+      descricao: $("gr-desc").value.trim(), caminho: $("gr-cam").value.trim(), observacao: $("gr-obs").value.trim() };
+    const b = $("gr-ok");
+    try {
+      if (novo) {
+        const ini = Number($("gr-num").value), fim = Number($("gr-ate").value || ini);
+        if (!Number.isInteger(ini) || ini < 1 || ini > 999999) { aviso("Informe o número da GRD."); return; }
+        if (!Number.isInteger(fim) || fim < ini || fim - ini >= 200) { aviso("Faixa inválida: o 'até' deve ser maior ou igual ao número, com no máximo 200 GRDs."); return; }
+        const ja = new Set(grdReg.itens.map((g) => g.numero)), nums = [];
+        for (let k = ini; k <= fim; k++) if (!ja.has(k)) nums.push(k);
+        if (!nums.length) { aviso("Esse(s) número(s) já estão registrados."); return; }
+        if (nums.length > 1 && !confirm(`Registrar ${nums.length} GRDs (${padGrd(nums[0])} a ${padGrd(nums[nums.length - 1])}) com os mesmos dados?`)) return;
+        b.disabled = true;
+        await api("POST", "/rest/v1/grd_registro", nums.map((numero) => ({ numero, ...corpo })), "return=minimal");
+      } else {
+        b.disabled = true;
+        await api("PATCH", `/rest/v1/grd_registro?numero=eq.${Number(x.numero)}`, corpo, "return=minimal");
+      }
+      await carregarGrdReg();
+      painel.hidden = true; painel.innerHTML = "";
+      aviso(novo ? "GRD registrada." : "Registro atualizado.");
+      aoSalvar();
+    } catch (e) { aviso(erroGrdReg(e), 7000); b.disabled = false; }
+  };
+  (novo ? $("gr-num") : $("gr-desc")).focus();
+}
+
 function desenharEmissoes() {
   comSecao("Emissões", "emissoes", "Controle de emissões", "Numeração única • Elétrica e Instrumentação • sequência contínua, sem reinício anual", (m) => {
     const n = (v) => (Array.isArray(v) ? v.length : v);
-    let aba = "Numerações";
+    let aba = "Numerações", grdSel = null;
+    grdReg.estado = "nao-carregado";   // a cada abertura da área, relê o registro da nuvem
     $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
       ${secao("Controle de emissões", "Numeração única • Elétrica e Instrumentação • sequência contínua, sem reinício anual", recarregarBtn)}
       <div class="mudo">${esc(m.note || "")}</div>
@@ -2520,15 +2585,69 @@ function desenharEmissoes() {
         ${cartao("Lacunas até a maior GRD", "files", COR.gold, fmt(n(m.gaps)))}
         ${cartao("Primeira livre na base consultada", "files", COR.amber, m.next_number ? padGrd(m.next_number) : "—")}
       </div>
-      ${abas(["Numerações", "Histórico de emissões"], aba)}
+      ${abas(["Numerações", "Histórico de emissões", "Registro de GRDs"], aba)}
       <div class="superficie filtros" data-tour="filtros" style="padding:8px">
         <label id="e-sit-rot">Situação<select id="e-sit">${opcoes(["Todas", ...new Set((m.entries || []).map((x) => x.state))])}</select></label>
+        <label id="e-rsit-rot" hidden>Situação<select id="e-rsit">${opcoes(["Todas", ...SITUACOES_GRD, "Emitida e já na base"])}</select></label>
         <label style="flex:1">Pesquisar<input id="e-termo" type="search" placeholder="Pesquisar GRD, disciplina ou origem"></label>
       </div>
+      <div class="linha pend-ajustes" id="e-reg-barra" hidden></div>
+      <div class="superficie pend-painel" id="e-reg-painel" hidden></div>
       ${contagemLinha("Emissoes")}${corpoTabela}</div>`;
+    const painelReg = $("e-reg-painel");
+    // Barra do registro: registrar, editar, marcar utilizada, copiar caminho, excluir, marcar as que já estão na base.
+    const barraReg = () => {
+      const est = grdReg.estado, ok = est === "ok", g = grdSel, pode = podeRegistrarGrd();
+      const naBase = grdsNaBase(), marcaveis = grdReg.itens.filter((x) => x.situacao === "Emitida" && naBase.has(x.numero));
+      $("e-reg-barra").innerHTML = (pode ? `<button class="btn primario" id="gr-novo" ${ok ? "" : "disabled"}>${ico("plus")}Registrar GRD</button>
+        <button class="btn" id="gr-editar" ${ok && g ? "" : "disabled"}>Editar</button>
+        <button class="btn" id="gr-usar" ${ok && g && g.situacao !== "Cancelada" ? "" : "disabled"}>${g && g.situacao === "Utilizada" ? "Voltar para emitida" : "Marcar como utilizada"}</button>` : "")
+        + `<button class="btn" id="gr-copiar" ${g && g.caminho ? "" : "disabled"}>Copiar caminho</button>`
+        + (podeExcluirGrd() ? `<button class="btn" id="gr-excluir" ${ok && g ? "" : "disabled"}>${ico("cross")}Excluir</button>` : "")
+        + (pode && marcaveis.length ? `<button class="btn" id="gr-auto" title="GRDs registradas como Emitida que já aparecem na base consolidada">Marcar ${fmt(marcaveis.length)} já na base como utilizadas</button>` : "")
+        + `<span class="mudo">${est === "ok" ? "" : est === "sem-tabela" ? "Registro de GRDs ainda não ativado na nuvem." : est === "erro" ? "Registro indisponível (sem conexão com a nuvem)." : "Carregando o registro…"}</span>`;
+      const ligar = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+      const recarregar = () => { grdSel = null; aplicar(0); };
+      const proximo = () => Math.max(0, ...grdReg.itens.map((x) => x.numero), Number(m.max_used) || 0) + 1;
+      ligar("gr-novo", () => formGrd(painelReg, null, proximo(), recarregar));
+      ligar("gr-editar", () => g && formGrd(painelReg, g, 0, recarregar));
+      ligar("gr-copiar", async () => { try { await navigator.clipboard.writeText(g.caminho); aviso("Caminho copiado. Cole no Explorador de Arquivos."); } catch { prompt("Copie o caminho:", g.caminho); } });
+      const mudar = async (b, fn, msg) => { b.disabled = true; try { await fn(); await carregarGrdReg(); aviso(msg); recarregar(); } catch (e) { aviso(erroGrdReg(e), 7000); b.disabled = false; } };
+      ligar("gr-usar", () => { const nova = g.situacao === "Utilizada" ? "Emitida" : "Utilizada";
+        mudar($("gr-usar"), () => api("PATCH", `/rest/v1/grd_registro?numero=eq.${Number(g.numero)}`, { situacao: nova }, "return=minimal"), `GRD ${padGrd(g.numero)}: ${nova}.`); });
+      ligar("gr-excluir", () => { if (confirm(`Excluir o registro da GRD ${padGrd(g.numero)}? Vale para toda a equipe e não dá para desfazer.`))
+        mudar($("gr-excluir"), () => api("DELETE", `/rest/v1/grd_registro?numero=eq.${Number(g.numero)}`), `Registro da GRD ${padGrd(g.numero)} excluído.`); });
+      ligar("gr-auto", () => { if (confirm(`Marcar como utilizadas ${marcaveis.length} GRD(s) registradas como Emitida que já aparecem na base?\n\n${marcaveis.slice(0, 30).map((x) => padGrd(x.numero)).join(", ")}${marcaveis.length > 30 ? " …" : ""}`))
+        mudar($("gr-auto"), () => api("PATCH", `/rest/v1/grd_registro?numero=in.(${marcaveis.map((x) => Number(x.numero)).join(",")})`, { situacao: "Utilizada" }, "return=minimal"), `${marcaveis.length} GRD(s) marcadas como utilizadas.`); });
+    };
+    const aplicarRegistro = (pag = 0) => {
+      const tm = dobrar($("e-termo").value.trim()), s = $("e-rsit").value, naBase = grdsNaBase();
+      const lista = grdReg.itens.filter((x) => (s === "Todas" || x.situacao === s || (s === "Emitida e já na base" && x.situacao === "Emitida" && naBase.has(x.numero)))
+        && (!tm || dobrar([padGrd(x.numero), x.situacao, x.disciplina, x.descricao, x.caminho, x.observacao, x.criado_por].join(" ")).includes(tm)));
+      const c = {}; grdReg.itens.forEach((x) => (c[x.situacao] = (c[x.situacao] || 0) + 1));
+      $("contagem").textContent = grdReg.estado === "ok" ? `${fmt(lista.length)} GRD(s) no filtro • registradas: ${fmt(grdReg.itens.length)} (${SITUACOES_GRD.map((k) => `${k.toLowerCase()}s ${fmt(c[k] || 0)}`).join(", ")})` : "";
+      tabela(["GRD", "Situação", "Disciplina", "Emissão", "Descrição", "Caminho", "Na base", "Atualizado por"], lista,
+        (x) => [[padGrd(x.numero)], [x.situacao.toUpperCase(), 1], [x.disciplina], [dataBr(x.data_emissao)], [x.descricao], [x.caminho], [naBase.has(x.numero) ? "Sim" : "Não"], [`${x.atualizado_por || "—"} • ${quandoLocal(x.atualizado_em)}`]],
+        pag, aplicarRegistro, (x) => {
+          grdSel = x; barraReg();
+          $("detalhe").textContent = x ? `GRD ${padGrd(x.numero)} | ${x.situacao} | ${x.disciplina || "—"} | Emissão: ${dataBr(x.data_emissao) || "—"}\n`
+            + `Descrição: ${x.descricao || "—"}\nCaminho: ${x.caminho || "—"}\nObservação: ${x.observacao || "—"}\n`
+            + `Registrada por ${x.criado_por || "—"} em ${quandoLocal(x.criado_em)} • situação "${x.situacao}" por ${x.situacao_por || "—"} em ${quandoLocal(x.situacao_em)}`
+            + `\nNa base consolidada: ${naBase.has(x.numero) ? "sim" : "não"}` : "Selecione uma GRD.";
+        });
+    };
     const aplicar = (pag = 0) => {
       const tm = dobrar($("e-termo").value.trim());
       $("e-sit-rot").hidden = aba !== "Numerações";
+      $("e-rsit-rot").hidden = $("e-reg-barra").hidden = aba !== "Registro de GRDs";
+      if (aba !== "Registro de GRDs") { painelReg.hidden = true; painelReg.innerHTML = ""; }
+      if (aba === "Registro de GRDs") {
+        $("e-termo").placeholder = "Pesquisar GRD, descrição, caminho ou observação";
+        if (grdReg.estado === "nao-carregado") { grdReg.estado = "carregando"; carregarGrdReg().then(() => { if (aba === "Registro de GRDs" && $("e-reg-barra")) aplicar(0); }); }
+        aplicarRegistro(pag);
+        return;
+      }
+      $("e-termo").placeholder = "Pesquisar GRD, disciplina ou origem";
       if (aba === "Numerações") {
         const s = $("e-sit").value;
         const lista = (m.entries || []).filter((x) => (s === "Todas" || x.state === s) && (!tm || dobrar([padGrd(x.number), x.state, x.discipline, x.origin, x.emission_date, x.reference].join(" ")).includes(tm)));
@@ -2548,6 +2667,7 @@ function desenharEmissoes() {
       aba = b.dataset.aba; $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); aplicar(0);
     }));
     $("e-sit").addEventListener("change", () => aplicar(0));
+    $("e-rsit").addEventListener("change", () => aplicar(0));
     comAtraso($("e-termo"), () => aplicar(0));
     ligarConteudo();
     aplicar(0);
