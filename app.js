@@ -797,6 +797,7 @@ async function atualizarBase() {
     manutLida = Date.now();
     mostrarApp();
     aviso(`✓ Base atualizada: publicada em ${quandoLocal(pub.criada_em)}.`);
+    verificarMudancasStatus();
   } catch (e) {
     const motivo = String(e.detalhe || e.message || "").trim().replace(/[.!]?$/, ".");
     if (sessao) aviso(`Não foi possível carregar a base nova agora. ${motivo} A base aberta continua na tela.`);
@@ -1033,10 +1034,14 @@ function abrirPastaOriginal(r) {
 // Situação atual por taxonomia (operacional.current_documents): maior GRD numérica de cada taxonomia.
 let atualPorBase = null;
 function situacaoAtual() {
-  if (atualPorBase) return atualPorBase;
+  if (!atualPorBase) atualPorBase = situacaoDe(base.consulta.records);
+  return atualPorBase;
+}
+// Mesma regra para qualquer lista de registros (também a de uma publicação anterior, nas mudanças de status).
+function situacaoDe(records) {
   const grupos = new Map();
-  for (const r of base.consulta.records) { const k = baseDe(r); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(r); }
-  atualPorBase = new Map();
+  for (const r of records) { const k = baseDe(r); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(r); }
+  const mapa = new Map();
   for (const [k, rs] of grupos) {
     const grds = [...new Set(rs.map((r) => chaveGrd(r.raw[2])))];
     let estado, sel = rs;
@@ -1052,9 +1057,81 @@ function situacaoAtual() {
     }
     const balde = ["APROVADO", "REPROVADO", "EM ANÁLISE"].includes(estado) ? estado : "REVISAR";
     const disc = rotuloDisc(sel.map((r) => r.raw[7]));
-    atualPorBase.set(k, { balde, pasta: disc === "ELÉTRICA" || disc === "INSTRUMENTAÇÃO" ? disc : "Outras / múltiplas" });
+    const r0 = sel[0];
+    mapa.set(k, { balde, estado, pasta: disc === "ELÉTRICA" || disc === "INSTRUMENTAÇÃO" ? disc : "Outras / múltiplas", disc,
+      grd: [...new Set(sel.map((r) => padGrd(chaveGrd(r.raw[2]))))].join(", "), rev: String(r0.raw[1] ?? ""), tax: r0.raw[0], tag: r0.tag || "",
+      comentario: [...new Set(sel.map((r) => String(r.raw[5] ?? "").trim()).filter(Boolean))].join(" | ") });
   }
-  return atualPorBase;
+  return mapa;
+}
+
+// ---------- Mudanças de status (base atual x uma publicação anterior; a nuvem guarda as 10 últimas) ----------
+// "Visto": a última publicação que este usuário viu na aba Mudanças de status (guardado neste aparelho).
+// Ao carregar uma base nova, compara com ela e avisa quantos documentos mudaram de status desde então.
+const TIPOS_MUDANCA = ["Mudou de status", "Nova GRD, mesmo status", "Novo na base", "Saiu da base"];
+const chaveVistoStatus = () => "grd-web-status-visto:" + (sessao?.usuario || "");
+const lerVistoStatus = () => { try { return localStorage.getItem(chaveVistoStatus()) || ""; } catch { return ""; } };
+const gravarVistoStatus = (pasta) => { try { localStorage.setItem(chaveVistoStatus(), pasta); } catch { /* sem armazenamento */ } };
+let mudStatus = { estado: "nada", contra: null, itens: [], nota: "" };
+const situacoesAntigas = new Map();   // pasta -> situação (guarda no máximo 2 publicações na memória)
+async function listarPublicacoes() {
+  const l = await api("GET", "/rest/v1/publicacoes?select=pasta,protocolo,criada_em&order=id.desc&limit=10");
+  return (Array.isArray(l) ? l : []).filter((p) => /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/.test(p.pasta) && p.protocolo === CONFIG.protocolo);
+}
+async function situacaoDaPublicacao(pasta) {
+  if (pasta === pub?.pasta) return situacaoAtual();
+  if (situacoesAntigas.has(pasta)) return situacoesAntigas.get(pasta);
+  const token = await tokenValido();
+  const r = await http("GET", `/storage/v1/object/authenticated/publicacoes/${pasta}/base.json.gz`, { token, bruto: true });
+  const tupla = decodificar(JSON.parse(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text()));
+  if (!Array.isArray(tupla) || !tupla[0]?.consulta?.records) throw new Error("Publicação anterior em formato inesperado.");
+  const s = situacaoDe(tupla[0].consulta.records);
+  if (situacoesAntigas.size >= 2) situacoesAntigas.delete(situacoesAntigas.keys().next().value);
+  situacoesAntigas.set(pasta, s);
+  return s;
+}
+function compararSituacoes(antiga, nova) {
+  const itens = [];
+  const item = (tipo, k, a, n) => { const x = n || a; return { tipo, chave: k, de: a ? a.estado : "", para: n ? n.estado : "", grdDe: a ? a.grd : "", grdPara: n ? n.grd : "",
+    rev: x.rev, revDe: a ? a.rev : "", tax: x.tax, tag: x.tag, disc: x.disc, pasta: x.pasta, comentario: n ? n.comentario : "" }; };
+  for (const [k, n] of nova) {
+    const a = antiga.get(k);
+    if (!a) itens.push(item("Novo na base", k, null, n));
+    else if (a.estado !== n.estado) itens.push(item("Mudou de status", k, a, n));
+    else if (a.grd !== n.grd) itens.push(item("Nova GRD, mesmo status", k, a, n));
+  }
+  for (const [k, a] of antiga) if (!nova.has(k)) itens.push(item("Saiu da base", k, a, null));
+  return itens;
+}
+async function calcularMudancas(contra) {
+  const [antiga, nova] = await Promise.all([situacaoDaPublicacao(contra.pasta), Promise.resolve(situacaoAtual())]);
+  return compararSituacoes(antiga, nova);
+}
+// Depois de carregar uma base: avisa (uma vez) quantos documentos mudaram de status desde a última visita.
+async function verificarMudancasStatus() {
+  if (!sessao || !pub || !permitido("Rastreabilidade")) return;
+  const visto = lerVistoStatus();
+  if (!visto) { gravarVistoStatus(pub.pasta); return; }   // primeira vez neste aparelho: começa a contar a partir de agora
+  if (visto === pub.pasta) { mudStatus = { estado: "nada", contra: null, itens: [], nota: "" }; return; }
+  try {
+    const pubs = await listarPublicacoes();
+    let contra = pubs.find((p) => p.pasta === visto), nota = "";
+    if (!contra) { contra = pubs.find((p) => p.pasta !== pub.pasta); nota = "A publicação da sua última visita já saiu da nuvem (ficam as 10 últimas): comparando com a publicação anterior."; }
+    if (!contra) return;
+    const itens = await calcularMudancas(contra);
+    mudStatus = { estado: "novo", contra, itens, nota };
+    const n = itens.filter((x) => x.tipo === "Mudou de status").length;
+    if (n) avisoMudancas(n);
+  } catch { /* sem rede ou publicação anterior indisponível: tenta na próxima base */ }
+}
+function avisoMudancas(n) {
+  const d = document.createElement("div");
+  d.className = "aviso aviso-clicavel";
+  d.innerHTML = `🔔 <b>${fmt(n)} documento(s) mudaram de status</b> desde a sua última visita. <u>Ver as mudanças</u>`;
+  d.title = "Abre Rastreabilidade › Mudanças de status";
+  d.onclick = () => { d.remove(); irPara("Rastreabilidade", { aba: "Mudanças de status" }); };
+  $("avisos").appendChild(d);
+  setTimeout(() => d.remove(), 15000);
 }
 
 function registroPassa(r) {
@@ -2425,7 +2502,70 @@ function desenharSigem({ estado = "Todos" } = {}) {
 }
 
 // Rastreabilidade: tudo o que a base conhece de uma TAG, em ordem de GRD.
-function desenharRastreabilidade({ termo = "" } = {}) {
+const ABAS_RASTRO = ["Linha do tempo por TAG", "Mudanças de status"];
+function ligarAbasRastro() {
+  $("conteudo").querySelectorAll(".abas .aba-btn").forEach((b) => (b.onclick = () => desenharRastreabilidade({ aba: b.dataset.aba })));
+}
+function desenharMudancas() {
+  const ESTADOS = ["Todos", "APROVADO", "REPROVADO", "EM ANÁLISE", "REVISAR"];
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
+    ${secao("Rastreabilidade", "Mudanças de status dos documentos entre a base atual e uma publicação anterior")}
+    ${abas(ABAS_RASTRO, "Mudanças de status")}
+    <div class="superficie filtros" data-tour="filtros" style="padding:8px">
+      <label>Comparar com<select id="m-contra" style="min-width:230px"><option>Carregando publicações…</option></select></label>
+      <label>Tipo<select id="m-tipo">${opcoes(["Todos", ...TIPOS_MUDANCA], "Mudou de status")}</select></label>
+      <label>Status agora<select id="m-para">${opcoes(ESTADOS)}</select></label>
+      <label>Disciplina<select id="m-disc">${opcoes(discOpcoes)}</select></label>
+      <label style="flex:1">Pesquisar<input id="m-termo" type="search" placeholder="TAG, taxonomia, GRD ou comentário"></label>
+      <button class="btn" id="m-tempo" disabled>Ver linha do tempo</button>
+    </div>
+    <div class="mudo" id="m-nota"></div>
+    ${contagemLinha("Mudancas_status")}${corpoTabela}</div>`;
+  ligarAbasRastro();
+  let itens = [], contra = null, sel = null, pubs = [];
+  const balde = (e) => (["APROVADO", "REPROVADO", "EM ANÁLISE"].includes(e) ? e : e ? "REVISAR" : "");
+  const aplicar = (pag = 0) => {
+    const t = $("m-tipo").value, p = $("m-para").value, d = $("m-disc").value, tm = dobrar($("m-termo").value.trim());
+    const lista = itens.filter((x) => (t === "Todos" || x.tipo === t) && (p === "Todos" || balde(x.para) === p)
+      && (d === "Todas" || x.pasta === d) && (!tm || dobrar([x.tag, x.tax, x.grdDe, x.grdPara, x.comentario, x.de, x.para].join(" ")).includes(tm)));
+    const cont = {}; itens.forEach((x) => (cont[x.tipo] = (cont[x.tipo] || 0) + 1));
+    $("contagem").textContent = contra ? `${fmt(lista.length)} no filtro • desde ${quandoLocal(contra.criada_em)}: ${TIPOS_MUDANCA.map((k) => `${k.toLowerCase()} ${fmt(cont[k] || 0)}`).join(" • ")}` : "";
+    tabela(["Tipo", "TAG", "Taxonomia", "REV", "Disciplina", "Antes", "Agora", "GRD antes", "GRD agora", "Comentário"], lista,
+      (x) => [[x.tipo], [x.tag], [x.tax], [x.rev], [x.disc], [x.de || "—", 1], [x.para || "—", 1], [x.grdDe], [x.grdPara], [x.comentario]],
+      pag, aplicar, (x) => {
+        sel = x; $("m-tempo").disabled = !x || !x.tag;
+        $("detalhe").textContent = x ? `${x.tax} | ${x.tipo}\nAntes: ${x.de || "—"} (GRD ${x.grdDe || "—"}${x.revDe ? `, REV ${x.revDe}` : ""})  →  Agora: ${x.para || "—"} (GRD ${x.grdPara || "—"}, REV ${x.rev || "—"})\nComentário: ${x.comentario || "—"}` : "Selecione uma mudança.";
+      });
+  };
+  const calcular = async () => {
+    const pasta = $("m-contra").value;
+    contra = pubs.find((p) => p.pasta === pasta) || null;
+    if (!contra) { itens = []; aplicar(0); return; }
+    $("contagem").textContent = "Comparando as bases… (alguns segundos na primeira vez)";
+    $("caixa").innerHTML = "";
+    try {
+      itens = mudStatus.contra?.pasta === pasta && mudStatus.itens.length ? mudStatus.itens : await calcularMudancas(contra);
+    } catch (e) { itens = []; aviso("Não foi possível baixar a publicação anterior: " + (e.message || "erro"), 7000); }
+    if ($("m-contra")) aplicar(0);
+  };
+  ["m-tipo", "m-para", "m-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
+  comAtraso($("m-termo"), () => aplicar(0));
+  $("m-tempo").onclick = () => sel && desenharRastreabilidade({ termo: sel.tag });
+  $("m-contra").addEventListener("change", calcular);
+  (async () => {
+    try { pubs = await listarPublicacoes(); } catch { pubs = []; }
+    if (!$("m-contra")) return;
+    const anteriores = pubs.filter((p) => p.pasta !== pub.pasta);
+    if (!anteriores.length) { $("m-contra").innerHTML = "<option>Nenhuma publicação anterior na nuvem</option>"; $("m-contra").disabled = true; $("contagem").textContent = ""; return; }
+    const padrao = (mudStatus.contra && anteriores.find((p) => p.pasta === mudStatus.contra.pasta)) || anteriores[0];
+    $("m-contra").innerHTML = anteriores.map((p, i) => `<option value="${esc(p.pasta)}" ${p === padrao ? "selected" : ""}>${esc(quandoLocal(p.criada_em))}${i === 0 ? " (anterior)" : ""}${mudStatus.contra?.pasta === p.pasta ? " (sua última visita)" : ""}</option>`).join("");
+    $("m-nota").textContent = `Base atual: publicada em ${quandoLocal(pub.criada_em)}. A nuvem guarda as 10 últimas publicações.${mudStatus.nota ? " " + mudStatus.nota : ""}`;
+    await calcular();
+    gravarVistoStatus(pub.pasta);   // visto: o próximo aviso conta a partir desta base
+  })();
+}
+function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } = {}) {
+  if (aba === "Mudanças de status") { desenharMudancas(); return; }
   const porTag = new Map();
   for (const r of base.consulta.records) {
     const k = String(r.tag || "").trim().toUpperCase();
@@ -2436,6 +2576,7 @@ function desenharRastreabilidade({ termo = "" } = {}) {
   let escolhida = null;
   $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
     ${secao("Rastreabilidade", "Linha do tempo por TAG / documento • todas as GRDs da base publicada")}
+    ${abas(ABAS_RASTRO, "Linha do tempo por TAG")}
     <div class="superficie filtros" data-tour="filtros" style="padding:8px">
       <label style="flex:1">TAG / documento<input id="r-termo" type="search" placeholder="Digite a TAG (ex.: MCE-19-0002)" value="${esc(termo)}"></label>
       <label>Disciplina<select id="r-disc">${opcoes(discOpcoes)}</select></label>
@@ -2469,6 +2610,7 @@ function desenharRastreabilidade({ termo = "" } = {}) {
   comAtraso($("r-termo"), () => lista(0));
   $("r-disc").addEventListener("change", () => lista(0));
   $("r-voltar").onclick = () => lista(0);
+  ligarAbasRastro();
   const exato = String(termo).trim().toUpperCase();
   if (exato && porTag.has(exato)) linhaTempo(exato); else lista(0);
 }
@@ -4853,6 +4995,7 @@ async function carregar() {
     await Promise.all([lerManutencao(), lerNotebook()]);
     manutLida = Date.now();
     mostrarApp();
+    setTimeout(verificarMudancasStatus, 1500);   // depois da tela aberta: não atrasa a entrada
   } catch (e) {
     if (sessao) mostrarLogin(e.message);
   } finally {

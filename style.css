@@ -476,6 +476,8 @@ th.th-col:hover{background:var(--th-hover)}
 .pedido-vivo{display:flex;align-items:center;gap:12px}
 .avisos{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;z-index:60}
 .aviso{background:var(--btn);border:1px solid var(--sel-borda);border-left:4px solid var(--amber);padding:10px 14px;border-radius:4px;max-width:360px;box-shadow:0 8px 24px var(--sombra);overflow-wrap:anywhere}
+.aviso-clicavel{cursor:pointer}
+.aviso-clicavel:hover{border-color:var(--amber)}
 
 /* Abas (QTabBar do app) */
 .abas{display:flex;gap:3px;border-bottom:1px solid var(--line)}
