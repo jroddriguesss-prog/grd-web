@@ -4618,19 +4618,20 @@ atualizarInstalar();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => { /* sem app instalável: o site funciona igual */ });
 
 // =====================================================================================
-// Nova versão publicada: compara a "impressão" (ETag/Last-Modified) dos arquivos do site
-// com a do momento em que esta tela abriu. Mudou → faixa para atualizar quando o usuário quiser
-// (não recarrega sozinho, para ninguém perder o que está digitando).
+// Nova versão publicada: compara o versao.json do site (impressão do CONTEÚDO dos arquivos, gerada pelo
+// publicador só quando algo muda) com o do momento em que esta tela abriu. Não usa a data dos arquivos: o
+// GitHub Pages recarimba todos eles a cada publicação (até a do site de teste), sem nada ter mudado.
+// Só avisa quando a versão no ar é MAIS NOVA que a aberta (durante uns minutos depois de publicar, partes
+// do GitHub ainda respondem a anterior). Não recarrega sozinho, para ninguém perder o que está digitando.
+// Validado no site de teste em 15/12/2026: publicação sem mudança não avisa; mudança real avisa.
 // =====================================================================================
-const ARQ_VERSAO = ["index.html", "app.js", "style.css", "assistente.js", "tutorial.js", "esquema.js", "config.js", "eletrico.js"];
 let versaoAberta = null, versaoChecada = 0;
 async function impressaoSite() {
-  const partes = await Promise.all(ARQ_VERSAO.map(async (f) => {
-    const r = await fetch(f, { method: "HEAD", cache: "no-store" });
-    if (!r.ok) throw new Error(f);
-    return `${f}:${r.headers.get("etag") || r.headers.get("last-modified") || r.headers.get("content-length")}`;
-  }));
-  return partes.join("|");
+  const r = await fetch("versao.json", { cache: "no-store" });
+  if (!r.ok) throw new Error("versao.json");
+  const v = await r.json();
+  if (!v || typeof v.versao !== "string" || typeof v.publicada_em !== "string") throw new Error("versao.json");
+  return v;
 }
 function mostrarFaixaVersao() {
   if ($("faixa-versao")) return;
@@ -4648,7 +4649,7 @@ async function verificarVersao() {
   try {
     const atualV = await impressaoSite();
     if (versaoAberta === null) versaoAberta = atualV;
-    else if (atualV !== versaoAberta) mostrarFaixaVersao();
+    else if (atualV.versao !== versaoAberta.versao && atualV.publicada_em > versaoAberta.publicada_em) mostrarFaixaVersao();
   } catch { /* sem rede ou arquivo em envio: tenta na próxima */ }
 }
 verificarVersao();
