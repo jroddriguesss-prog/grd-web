@@ -2118,12 +2118,54 @@ async function exportarLote() {
   }
 }
 
-const CATEGORIAS = ["Reprovação atual", "Em análise atual", "Status atual a revisar", "Divergência de disciplina", "Disciplina não identificada",
+const CATEGORIAS = ["Reprovação atual", "Recusa no SIGEM", "Em análise atual", "Status atual a revisar", "Divergência de disciplina", "Disciplina não identificada",
   "Chave conflitante", "Erro de leitura", "Ausente pendente", "Validação da fonte", "Varredura incompleta"];
+// Pendência operacional = o que AINDA está reprovado (última GRD do documento, entre todas as revisões)
+// ou recusado no SIGEM. Em análise e status a revisar continuam consultáveis nas próprias categorias.
+const OPERACIONAIS = ["Reprovação atual", "Recusa no SIGEM"];
+// Mesmo documento digitado com pontuação diferente em GRDs diferentes (ex.: 700-CHZ-213_SE-1200 e
+// 700-CHZ-213-SE-1200): compara só letras e números da taxonomia sem revisão.
+const nucleoDoc = (t) => String(t ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const pendCache = new WeakMap();
+function pendenciasSite() {
+  if (pendCache.has(base)) return pendCache.get(base);
+  // Última GRD (numérica) de cada documento pelo núcleo, com as grafias e o status nela.
+  const ult = new Map();
+  for (const r of base.consulta.records) {
+    if (r.conflict) continue;
+    const g = chaveGrd(r.raw[2]);
+    if (!/^\d+$/.test(g)) continue;
+    const k = nucleoDoc(baseDe(r)), n = Number(g), u = ult.get(k);
+    if (!u || n > u.grd) ult.set(k, { grd: n, status: new Set([r.per_grd]), tax: new Set([r.raw[0]]), rev: new Set([String(r.raw[1] ?? "")]) });
+    else if (n === u.grd) { u.status.add(r.per_grd); u.tax.add(r.raw[0]); u.rev.add(String(r.raw[1] ?? "")); }
+  }
+  const retiradas = [], lista = [];
+  for (const p of base.pending) {
+    if (p.category === "Reprovação atual") {
+      const chave = Array.isArray(p.identity) && p.identity[0] ? p.identity[0] : p.tax;
+      const u = ult.get(nucleoDoc(chave));
+      const grdP = Math.max(...String(p.grd).split(",").map((g) => Number(chaveGrd(g))).filter(Number.isFinite));
+      if (u && u.grd > grdP && u.status.size === 1 && u.status.has("APROVADO")) {
+        retiradas.push({ ...p, aprovadoEm: `GRD ${padGrd(u.grd)} • REV ${[...u.rev].join(", ")} • ${[...u.tax].join(" | ")}` });
+        continue;
+      }
+    }
+    lista.push(p);
+  }
+  for (const d of base.deliveries || []) {
+    if (d.state !== "RECUSADO SIGEM" || !d.record) continue;
+    const r = d.record;
+    lista.push({ category: "Recusa no SIGEM", discipline: r.raw[7], grd: padGrd(r.raw[2]), tax: r.raw[0], tag: r.tag,
+      status: d.sigem_status || "RECUSADO SIGEM", comment: r.raw[5] || "", detail: `Aprovado na última GRD (REV ${r.raw[1] ?? "—"}), mas recusado no SIGEM. ${d.reason || ""}`.trim(), path: r.path });
+  }
+  const res = { lista, retiradas };
+  pendCache.set(base, res);
+  return res;
+}
 
 function desenharPendencias({ categoria = "Operacionais" } = {}) {
   $("conteudo").innerHTML = `<div class="pagina" style="gap:9px">
-    ${secao("Central de pendências", "Última GRD por taxonomia • alertas técnicos disponíveis em categorias separadas", recarregarBtn)}
+    ${secao("Central de pendências", "Pendência = reprovado na última GRD do documento (todas as revisões) ou recusado no SIGEM • demais alertas nas categorias", recarregarBtn)}
     <div class="superficie filtros" data-tour="filtros" style="padding:10px;max-width:1080px">
       <label>Categoria<select id="p-cat" style="min-width:234px">${opcoes(["Operacionais", "Todas", ...CATEGORIAS], categoria)}</select></label>
       <label>Disciplina<select id="p-disc" style="min-width:170px">${opcoes(["Todas", "ELÉTRICA", "INSTRUMENTAÇÃO", "Múltiplas", "Não identificada"])}</select></label>
@@ -2136,10 +2178,21 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
     <pre class="detalhe" id="detalhe"></pre></div>`;
   const aplicar = (pag = 0) => {
     const c = $("p-cat").value, d = $("p-disc").value, tm = dobrar($("p-termo").value.trim());
-    const lista = base.pending.filter((p) => (c === "Todas" || (c === "Operacionais" && CATEGORIAS.slice(0, 3).includes(p.category)) || c === p.category)
-      && (d === "Todas" || p.discipline === d)
-      && (!tm || [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail].some((v) => dobrar(v).includes(tm))));
-    $("contagem").textContent = `${fmt(lista.length)} alerta(s) no filtro`;
+    const { lista: todas, retiradas } = pendenciasSite();
+    const passa = (p) => (d === "Todas" || p.discipline === d)
+      && (!tm || [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail].some((v) => dobrar(v).includes(tm)));
+    const lista = todas.filter((p) => (c === "Todas" || (c === "Operacionais" && OPERACIONAIS.includes(p.category)) || c === p.category) && passa(p));
+    const ret = ["Todas", "Operacionais", "Reprovação atual"].includes(c) ? retiradas.filter(passa) : [];
+    $("contagem").innerHTML = `${fmt(lista.length)} ${c === "Operacionais" ? "pendência(s): reprovadas na última GRD ou recusadas no SIGEM" : "alerta(s) no filtro"}`
+      + (ret.length ? ` • <a href="#" id="p-retiradas">${fmt(ret.length)} reprovação(ões) fora da lista: aprovadas depois com outra grafia</a>` : "");
+    const verRet = $("p-retiradas");
+    if (verRet) verRet.onclick = (e) => {
+      e.preventDefault();
+      $("detalhe").textContent = "Reprovadas numa GRD e APROVADAS numa GRD posterior, com a taxonomia digitada com pontuação diferente "
+        + "(o sistema do notebook trata como documentos diferentes; aqui contam como o mesmo):\n\n"
+        + ret.map((p) => `${p.tax} | REV ${Array.isArray(p.identity) ? p.identity[1] ?? "—" : "—"} | reprovado na GRD ${p.grd}\n   → aprovado em ${p.aprovadoEm}`).join("\n");
+      $("detalhe").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
     tabela(["Categoria", "Disciplina", "GRD", "TAG", "Status", "Taxonomia completa", "Comentário"], lista,
       (p) => [[p.category], [p.discipline], [p.grd], [p.tag || String(p.path || "").split(/[\\/]/).pop()], [p.status, 1], [p.tax], [p.comment]],
       pag, aplicar,
@@ -2529,7 +2582,7 @@ function desenharExportacoes() {
       ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
       (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]], completa)],
     ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarExcel("Pendencias",
-      ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], base.pending, (p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail], completa)],
+      ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], pendenciasSite().lista,(p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail], completa)],
     ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarExcel("Envio_SIGEM",
       ["Taxonomia", "REV", "GRD", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], base.deliveries || [],
       (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), d.record.tag, d.record.raw[7], d.state, d.sigem_status, revPostada(d.record), d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
