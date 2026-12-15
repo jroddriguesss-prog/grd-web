@@ -100,6 +100,8 @@ async function entrar(usuario, senha, lembrar) {
 // vencida não limpa: quem entra de novo volta para a área em que estava (se ainda tiver acesso).
 function encerrarTela(limpar = true) {
   fecharConferencia();
+  // Volt: o balão, o efeito elétrico e a apresentação saem junto com a conta.
+  fecharVolt(false); pararAuras(); $("volt-dica")?.remove(); document.body.classList.remove("com-volt");
   if (!limpar) return;
   try { history.replaceState(null, ""); } catch { /* sem histórico */ }
   atual = "Início";
@@ -258,6 +260,10 @@ const ICONES = {
   limpar: '<path d="M9 20.5h11"/><path d="M4.4 14.6l9.2-9.2a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8l-7.5 7.5a2 2 0 0 1-1.4.6H7.6a2 2 0 0 1-1.4-.6l-1.8-1.8a2 2 0 0 1 0-2.5z"/><path d="M9.5 9.5l5 5"/>',
   chat: '<path d="M3.5 5h17v11.5H10.5L5.5 20.5v-4h-2z"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3.6 6.6 12 13l8.4-6.4"/>',
+  // Volt (o assistente): balão de conversa com um raio; tela cheia e fechar do balão flutuante
+  volt: '<path d="M4.5 4.5h15a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H11l-4.5 3.8V16.5h-2A1.5 1.5 0 0 1 3 15V6a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M12.9 7.3 9.9 11.2h2.6l-1 3.2 3.1-4h-2.6z"/>',
+  expandir: '<path d="M14 4h6v6"/><path d="M20 4l-6.5 6.5"/><path d="M10 20H4v-6"/><path d="M4 20l6.5-6.5"/>',
+  fechar: '<path d="M6 6l12 12M18 6 6 18"/>',
 };
 const ico = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONES[n] || '<rect x="4" y="4" width="16" height="16" rx="1"/>'}</svg>`;
 
@@ -265,7 +271,7 @@ const ico = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICON
 const AREAS = {
   "Visão geral": "dashboard", "Consolidação": "refresh", "Central de consulta": "search", "Rastreabilidade": "trace",
   "Pendências": "alert", "Envio SIGEM": "send", "Emissões": "files", "Auditoria": "check", "Automações": "zap",
-  "Indicadores": "chart", "Assistente Inteligente": "bot", "Exportações": "export", "Histórico": "history",
+  "Indicadores": "chart", "Assistente Inteligente": "volt", "Exportações": "export", "Histórico": "history",
   "Backups": "backup", "Configurações": "settings", "Planejamento": "kanban",
 };
 const SECOES = [
@@ -290,7 +296,7 @@ const DESCRICAO = {
   "Auditoria": "Achados técnicos e revisões",
   "Automações": "Agendamentos e rotinas do notebook",
   "Indicadores": "Histórico diário e previsões",
-  "Assistente Inteligente": "Perguntas sobre a base",
+  "Assistente Inteligente": "Volt: perguntas sobre a base",
   "Planejamento": "Atividades, inspeções e metas",
   "Histórico": "Execuções da consolidação",
   "Exportações": "Planilhas do Excel da base",
@@ -415,14 +421,14 @@ let manutLida = 0;
 // "historico" (veio do Voltar/navegador: o histórico já está no lugar).
 function irPara(area, opcoes = {}, modo = "novo") {
   // Confere a manutenção de novo (no máximo a cada minuto) sem atrasar a navegação.
-  if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início", {}, "trocar"); } }); }
+  if (Date.now() - manutLida > 60000) { manutLida = Date.now(); lerManutencao().then(() => { montarNav(); atualizarVolt(); if (atual !== "Início" && !disponivel(atual)) { aviso(motivo(atual)); irPara("Início", {}, "trocar"); } }); }
   const anterior = atual;
   fecharFiltroColuna();
   entradaPendente = Date.now();   // a área que abrir agora anima a entrada (ver "Entrada animada")
   // "Minha conta" (senha e pedidos) é de todo usuário; a área Configurações completa é do Administrador.
   if (area === "Minha conta") {
     if (disponivel("Configurações")) area = "Configurações";
-    else { atual = area; $("trilha").textContent = "CENTRO DE CONTROLE  /  MINHA CONTA"; montarNav(); desenharConfiguracoes(opcoes); registrarPasso(area, opcoes, modo, anterior); return; }
+    else { atual = area; pararAuras("area"); $("trilha").textContent = "CENTRO DE CONTROLE  /  MINHA CONTA"; montarNav(); desenharConfiguracoes(opcoes); registrarPasso(area, opcoes, modo, anterior); atualizarVolt(); return; }
   }
   if (area !== "Início" && !disponivel(area)) {
     aviso(motivo(area).replace(/\.?$/, "."));
@@ -431,6 +437,7 @@ function irPara(area, opcoes = {}, modo = "novo") {
     return;
   }
   atual = area;
+  pararAuras("area");   // efeito elétrico do Volt da tela que está saindo
   $("trilha").textContent = "CENTRO DE CONTROLE  /  " + area.toUpperCase();
   // O grupo da área aberta fica aberto no menu, com a seta para baixo: a hierarquia fica clara.
   const grupoArea = SECOES.find(([, nomes]) => nomes.includes(area))?.[0];
@@ -463,6 +470,7 @@ function irPara(area, opcoes = {}, modo = "novo") {
   faixa.hidden = !mostrar;
   if (mostrar) faixa.textContent = `🔧 ${area} em manutenção${manutencao[area].motivo ? ": " + manutencao[area].motivo : ""} — bloqueada para os demais usuários. Libere em Configurações › Manutenção.`;
   registrarPasso(area, opcoes, modo, anterior);
+  atualizarVolt();
 }
 
 // ---------------- Entrada animada do conteúdo ----------------
@@ -533,7 +541,8 @@ new MutationObserver(() => {
 }).observe($("conteudo"), { childList: true });
 // O tutorial mede as posições na tela: a entrada termina na hora antes de ele destacar o primeiro passo.
 function abrirTutorial(opcoes) {
-  iniciarTutorial(irTutorial, opcoes);
+  // comVolt: o passo do botão do Volt só aparece para quem tem a área Assistente Inteligente (e fora de manutenção).
+  iniciarTutorial(irTutorial, { ...opcoes, comVolt: !!sessao && disponivel("Assistente Inteligente") });
   if (document.querySelector(".tour")) terminarEntrada();
 }
 
@@ -640,6 +649,7 @@ function mostrarApp() {
   document.title = "GRD | Centro de Controle • V5.6.2 • NUVEM";
   $("btn-tutorial").innerHTML = ico("help") + '<span class="rot-tut">Tutorial</span>';
   desenharCircuito();
+  montarVolt();
   // Recarregar a página (F5) mantém a área aberta e os passos para voltar.
   const passo = history.state?.grd ? history.state : null;
   irPara(passo ? passo.area : atual, passo?.opcoes || {}, "trocar");
@@ -648,6 +658,7 @@ function mostrarApp() {
   conferirNotificacoes();
   abrirDestinoNotif();
   setTimeout(() => abrirTutorial({ automatico: true }), 400);
+  setTimeout(apresentarVolt, 2500);
 }
 // O tutorial troca de área sem empilhar passos no Voltar.
 const irTutorial = (area, opcoes) => irPara(area, opcoes, "trocar");
@@ -771,6 +782,8 @@ function desenharEstadoBase() {
   const el = $("estado-base"), selo = $("as-base");
   if (el && base && pub) { el.outerHTML = estadoBase(); ligarEstadoBase(); }
   if (selo && base && pub) { selo.outerHTML = seloBaseAs(); ligarSeloBaseAs(); }
+  const stVolt = document.querySelector('#volt-painel [data-as="status"]');
+  if (stVolt && base && pub) stVolt.innerHTML = voltStatus();
   desenharStatus();
 }
 // Como Conta › Recarregar base, mas com uma base já aberta: se a nuvem falhar no meio do download, a base aberta
@@ -1316,6 +1329,7 @@ document.addEventListener("pointerdown", (e) => {
 }, true);
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || !filtroAberto) return;
+  e.preventDefault();   // o Esc fecha só o filtro (não o balão do Volt junto)
   const b = filtroAberto.botao;
   fecharFiltroColuna(); b?.focus();
 });
@@ -2710,7 +2724,7 @@ async function apagarConversas(id = null) {
   }
   gravarLocais(id ? conversas().filter((c) => c.id !== id) : []);
   if (id) marcarPendente(id, false); else localStorage.removeItem(CHAVE_CONV_PEND());
-  if (!id || conversa?.id === id) conversa = { id: reqId(), title: "Nova conversa", turns: [] };
+  if (!id || conversa?.id === id) conversa = novaConversa();
 }
 // Linhas de uma resposta guardada sem elas: refaz a mesma pergunta, no mesmo contexto, com a base atual.
 async function linhasDoTurno(k) {
@@ -2733,17 +2747,15 @@ async function modeloAssistente(pergunta, anterior) {
   if (alvo && ["my_work", "team_work"].includes(alvo.topic) && permitido("Planejamento")) { try { ext.work = await lerEspelho("planejamento"); } catch { ext.work = null; } }
   return Assist.preparar(base, ext);
 }
-// Tela: título com os selos (somente leitura e a base consultada), as análises rápidas em cartões com ícone e a
-// conversa num painel próprio, com a caixa de pergunta fixa embaixo e as respostas crescendo acima dela.
 // Cada análise rápida com o seu ícone (as análises e os textos vêm do motor, em assistente.js).
 const ICONE_ANALISE = { "Painel executivo": "painel", "Mapa documental": "mapa", "Fila de tratamento": "fila", "Dossiê por TAG": "tag",
   "Reprovações repetidas": "repetir", "Evolução histórica": "tendencia", "Minhas atividades": "tarefa", "Carga da equipe": "equipe" };
 // Poucas perguntas diretas de exemplo, diferentes das análises dos cartões. Aparecem com a conversa vazia;
 // depois, cada resposta já traz as próximas perguntas sugeridas.
 const PERGUNTAS_EXEMPLO = ["Resumo geral", "Comparar Elétrica e Instrumentação", "Aguardando envio SIGEM", "Comentários de reprovação"];
-// Texto de exemplo da caixa de pergunta (no celular, curto, para caber).
-const phPergunta = (tag) => (innerWidth <= 520 ? (tag ? "Digite a TAG…" : "Pergunte do seu jeito…")
-  : tag ? "Digite a TAG e tecle Enter para consultar" : "Pergunte do seu jeito, ex.: quantos reprovados tem na instrumentação?");
+// Texto de exemplo da caixa de pergunta (no celular e no balão do Volt, curto, para caber).
+const phPergunta = (tag, curto = innerWidth <= 520) => (curto ? (tag ? "Digite a TAG…" : "Pergunte ao Volt…")
+  : tag ? "Digite a TAG e tecle Enter para consultar" : "Pergunte ao Volt do seu jeito, ex.: quantos reprovados tem na instrumentação?");
 const dataBase = (iso) => quandoLocal(iso).replace(",", "");
 // Selo da base que o Assistente consulta. Com base nova publicada, vira um botão para carregá-la.
 function seloBaseAs() {
@@ -2751,31 +2763,57 @@ function seloBaseAs() {
   return `<span class="selo" id="as-base" title="As respostas usam a base publicada em ${dataBase(pub.criada_em)}${base.last_run ? " (consolidada em " + quando(base.last_run) + ")" : ""}.">${ico("database")}Base: ${dataBase(pub.criada_em)}</span>`;
 }
 function ligarSeloBaseAs() { const b = $("as-base"); if (b && b.tagName === "BUTTON") b.onclick = atualizarBase; }
-function desenharAssistente() {
-  if (!conversa) conversa = { id: reqId(), title: "Nova conversa", turns: [] };
-  const analise = ([t, d, p]) => `<button class="cat" data-p="${esc(p)}" title="${esc(t)}: ${esc(d)}">${ico(ICONE_ANALISE[t] || "bot")}<span class="cat-txt"><b>${esc(t)}</b><span class="mudo">${esc(d)}</span></span></button>`;
-  $("conteudo").innerHTML = `<div class="pagina assistente">
-    <div class="secao-topo"><div class="tit">
-      <div class="as-titulo"><h2 class="titulo">Assistente Inteligente</h2><span class="selos">
-        <span class="selo" title="O assistente só lê a base publicada: não altera, não envia e não apaga nenhum registro.">${ico("cadeado")}Somente leitura</span>${seloBaseAs()}</span></div>
-      <div class="mudo">Perguntas em português sobre a base publicada • sem IA externa: as respostas são calculadas aqui, no navegador</div></div></div>
-    <div class="catalogo" id="as-catalogo" role="group" aria-label="Análises rápidas">${Assist.CATALOGO.map(analise).join("")}</div>
-    <section class="superficie as-painel" aria-label="Conversa com o assistente">
-      <div class="as-cab" id="as-cab"></div>
-      <div class="chat" id="as-chat"></div>
-      <form class="as-entrada" id="as-form">
-        <div class="as-campo">
-          <button type="button" class="as-tag" id="as-tag" aria-pressed="false" title="Consultar uma TAG: o que você digitar em seguida é a TAG pesquisada">${ico("tag")}TAG</button>
-          <input id="as-q" maxlength="350" placeholder="${phPergunta(false)}" autocomplete="off" aria-label="Pergunta ao assistente" title="Enter envia • ↑ repete a última pergunta • Esc limpa o campo">
-          <span class="as-dica" aria-hidden="true"><kbd>Enter ↵</kbd> envia</span>
-        </div>
-        <button type="button" class="btn as-limpar" id="as-limpar-conv" title="Limpar a tela e começar outra conversa (esta continua salva em Conversas)">${ico("limpar")}<span class="rot-as">Limpar</span></button>
-        <button class="btn primario as-enviar" title="Perguntar (Enter)">${ico("send")}<span class="rot-as">Perguntar</span></button>
-      </form>
-    </section></div>`;
-  ligarSeloBaseAs();
-  const chat = $("as-chat"), cab = $("as-cab"), campo = $("as-q");
-  let modoTag = false, vista = 0;   // vista: descarta a lista de conversas que chegar depois de voltar à conversa
+// ---------------- Volt: o nome e a cara do Assistente Inteligente ----------------
+// O mesmo motor (assistente.js), a mesma conversa e as mesmas conversas salvas em dois lugares: a área Assistente
+// Inteligente (tela cheia) e o balão flutuante, aberto de qualquer outra tela pelo botão redondo no canto. No
+// celular o botão leva à tela cheia (lá o balão ocuparia a tela toda de qualquer jeito).
+const VOLT_RAIO = '<svg class="raio" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.4 2.4 5.4 13.2h5.6l-1.4 8.4 8.4-11.2h-5.7z"/></svg>';
+const voltAv = (tipo = "") => `<span class="volt-av${tipo ? " " + tipo : ""}" aria-hidden="true">${VOLT_RAIO}</span>`;
+const voltSaudacao = () => { const h = new Date().getHours(); return h >= 5 && h < 12 ? "Bom dia" : h >= 12 && h < 18 ? "Boa tarde" : "Boa noite"; };
+// "maria.souza" → "Maria": o Volt chama pelo primeiro nome do usuário.
+const voltNome = () => { const p = String(sessao?.usuario || "").split(/[._\-\s]/)[0]; return p ? p[0].toUpperCase() + p.slice(1) : ""; };
+const novaConversa = () => ({ id: reqId(), title: "Nova conversa", turns: [] });
+const voltQuadro = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+const voltPausa = (ms) => new Promise((r) => setTimeout(r, ms));
+// Efeito elétrico do logotipo (eletrico.js) no Volt grande da conversa vazia. Roda só enquanto ele está na tela;
+// sem WebGL2 ou com "reduzir movimento", fica só o brilho do CSS.
+const MASCARA_VOLT = { largura: 100, altura: 100, desenhar(ctx) { ctx.beginPath(); ctx.arc(50, 50, 50, 0, Math.PI * 2); ctx.fill(); } };
+const AURA_VOLT = { margem: 18, fios: 3, espessura: 1.1, estalo: 0.8, arcos: 0.35, velocidade: 1.4, intensidade: 0.6, brilho: 0.6,
+  cintilar: 0.25, cursorIntensidade: 0.5, cursorRaio: 70 };
+const auras = new Set();
+function auraVolt(alvo, dono) {
+  if (!alvo || menosMovimento.matches) return;
+  const h = { dono, efeito: null, vivo: true };
+  h.parar = () => { h.vivo = false; h.efeito?.parar(); h.efeito = null; auras.delete(h); };
+  auras.add(h);
+  import("./eletrico.js").then(({ eletrizar }) => { if (h.vivo && alvo.isConnected) h.efeito = eletrizar(alvo, MASCARA_VOLT, { ...AURA_VOLT, palco: alvo.parentElement }); })
+    .catch(() => auras.delete(h));
+}
+function pararAuras(dono = null) { for (const h of [...auras]) if (!dono || h.dono === dono) h.parar(); }
+
+// Uma pergunta por vez (vale para a tela cheia e o balão: a conversa é a mesma). voltUi é a conversa que está na
+// tela agora: a resposta que chegar depois de trocar do balão para a tela cheia (ou o contrário) aparece nela.
+let voltConsulta = null, voltUi = null;
+// Conversa com o Volt: cabeçalho (conversa aberta e Conversas salvas), respostas e a caixa de pergunta. A mesma
+// peça serve à tela cheia e ao balão; cada uma procura os seus elementos dentro da própria raiz.
+const htmlConversa = (balao) => `<div class="as-cab" data-as="cab"></div>
+  <div class="chat" data-as="chat"></div>
+  <form class="as-entrada" data-as="form">
+    <div class="as-campo">
+      <button type="button" class="as-tag" data-as="tag" aria-pressed="false" title="Consultar uma TAG: o que você digitar em seguida é a TAG pesquisada">${ico("tag")}TAG</button>
+      <input data-as="q" maxlength="350" placeholder="${phPergunta(false, balao || undefined)}" autocomplete="off" aria-label="Pergunta ao Volt" title="Enter envia • ↑ repete a última pergunta • Esc limpa o campo">
+      <span class="as-dica" aria-hidden="true"><kbd>Enter ↵</kbd> envia</span>
+    </div>
+    <button type="button" class="btn as-limpar" data-as="limpar" title="Limpar a tela e começar outra conversa (esta continua salva em Conversas)">${ico("limpar")}<span class="rot-as">Limpar</span></button>
+    <button class="btn primario as-enviar" data-as="enviar" title="Perguntar (Enter)">${ico("send")}<span class="rot-as">Perguntar</span></button>
+  </form>`;
+const htmlPensando = (texto) => `<div class="turno volt-pensando"><div class="pergunta">${esc(texto)}</div>
+  <div class="r-linha">${voltAv("mini")}<div class="resposta"><span class="volt-dig" role="status" aria-label="O Volt está pensando"><i></i><i></i><i></i></span></div></div></div>`;
+function montarConversa(raiz, { balao = false, aoDesenhar = null } = {}) {
+  const q = (n) => raiz.querySelector(`[data-as="${n}"]`);
+  const chat = q("chat"), cab = q("cab"), campo = q("q"), enviar = q("enviar"), limpar = q("limpar"), dono = balao ? "balao" : "area";
+  let modoTag = false, vista = 0, emHist = false;   // vista: descarta a lista de conversas que chegar depois de voltar à conversa
+  const tabelaHtml = (a) => `${a.recalculada ? `<div class="mudo">Tabela recalculada com a base publicada em ${quandoLocal(pub.criada_em)} (a conversa guarda só o resumo da resposta).</div>` : ""}<div class="tabela-caixa" style="max-height:360px"><table><thead><tr>${a.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${a.rows.slice(0, 500).map((r) => `<tr>${r.map((v) => `<td>${esc(v ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${a.rows.length > 500 ? '<div class="mudo">Mostrando 500 linhas; exporte para ver todas.</div>' : ""}`;
   const renderTurno = (t, idx) => {
     const a = t.answer;
     const ins = (a.insights || []).map(([nivel, tit, det]) => `<div class="insight ${nivel}"><b>${esc(tit)}:</b> ${esc(det)}</div>`).join("");
@@ -2784,36 +2822,50 @@ function desenharAssistente() {
     const bars = (a.bars || []).length ? `<div class="barras-as">${a.bars.slice(0, 12).map((b) => { const v = b[1] || 0, tot = b.length === 3 ? b[2] : maxB; return `<div class="ba"><span>${esc(b[0])}</span><div class="trilho"><div style="width:${100 * v / Math.max(1, tot)}%;background:${COR.amber}"></div></div><b>${fmt(v)}${b.length === 3 ? " • " + pct(v, tot) : ""}</b></div>`; }).join("")}</div>` : "";
     const acts = (a.actions || []).map(([l, p]) => `<button class="chip-ex" data-p="${esc(p)}">${esc(l)}</button>`).join("");
     const nLinhas = Array.isArray(a.rows) ? a.rows.length : Number(a.count) || 0;
+    // No balão, a tabela abre na tela cheia (cabe melhor); exportar funciona dos dois lugares.
+    const ver = balao ? `<button class="btn" data-ver="${idx}" title="Abre a tabela no Assistente Inteligente, em tela cheia">${ico("expandir")}Ver tabela</button>` : `<button class="btn" data-ver="${idx}">Ver tabela</button>`;
     return `<div class="turno"><div class="pergunta">${esc(t.question)}<span class="mudo"> • ${esc(t.time)}</span></div>
-      <div class="resposta${a.unavailable ? " indisp" : ""}"><div class="r-texto">${esc(a.text)}</div>${ins}${met}${bars}
-      ${nLinhas ? `<div class="linha"><span class="mudo">${fmt(nLinhas)} linha(s)</span><span class="esp"></span><button class="btn" data-ver="${idx}">Ver tabela</button>${podeExportar() ? `<button class="btn" data-exp-as="${idx}">${ico("export")}Exportar</button>` : ""}</div>` : ""}
+      <div class="r-linha">${voltAv("mini")}<div class="resposta${a.unavailable ? " indisp" : ""}"><div class="r-texto">${esc(a.text)}</div>${ins}${met}${bars}
+      ${nLinhas ? `<div class="linha"><span class="mudo">${fmt(nLinhas)} linha(s)</span><span class="esp"></span>${ver}${podeExportar() ? `<button class="btn" data-exp-as="${idx}">${ico("export")}Exportar</button>` : ""}</div>` : ""}
       ${a.advice ? `<div class="mudo">${esc(a.advice)}</div>` : ""}${acts ? `<div class="linha" style="flex-wrap:wrap;gap:6px">${acts}</div>` : ""}
-      <div class="mudo pequeno">Fonte: ${esc(a.source)}</div><div id="as-tab-${idx}"></div></div></div>`;
+      <div class="mudo pequeno">Fonte: ${esc(a.source)}</div><div data-tab="${idx}"></div></div></div></div>`;
+  };
+  // Conversa vazia: o Volt se apresenta (com o efeito elétrico) e sugere por onde começar.
+  const vazio = () => {
+    const nome = voltNome();
+    const analises = balao ? `<div class="volt-analises" role="group" aria-label="Análises rápidas">${Assist.CATALOGO.map(([t, d, p]) => `<button class="chip-ex" data-p="${esc(p)}" title="${esc(t)}: ${esc(d)}">${ico(ICONE_ANALISE[t] || "bot")}<span>${esc(t)}</span></button>`).join("")}</div>` : "";
+    return `<div class="as-vazio${balao ? " compacto" : ""}">
+      <div class="volt-heroi">${voltAv("grande")}</div>
+      <h3>${voltSaudacao()}${nome ? ", " + esc(nome) : ""}! Eu sou o Volt.</h3>
+      <p class="mudo">${balao ? "Pergunte do seu jeito sobre a base publicada ou comece por uma análise rápida." : "Escolha uma análise rápida acima ou pergunte do seu jeito na caixa abaixo."}</p>
+      ${analises}<div class="as-exemplos"><span class="mudo pequeno">Experimente:</span>${PERGUNTAS_EXEMPLO.map((e) => `<button class="chip-ex" data-p="${esc(e)}">${esc(e)}</button>`).join("")}</div></div>`;
   };
   // Cabeçalho do painel: a conversa aberta e o acesso às conversas salvas.
   const desenharCab = () => {
     const n = conversa.turns.length;
     cab.innerHTML = `<span class="as-cab-tit">${ico("chat")}<b>${esc(n ? conversa.title : "Nova conversa")}</b>${n ? `<span class="mudo">• ${n} pergunta${n > 1 ? "s" : ""}</span>` : ""}</span>
-      <button class="btn mini" id="as-hist" title="Abrir as conversas salvas (as mesmas no celular e no computador)">${ico("history")}Conversas</button>`;
-    $("as-hist").onclick = historico;
+      <button class="btn mini" data-as="hist" title="Abrir as conversas salvas (as mesmas no celular e no computador)">${ico("history")}Conversas</button>`;
+    cab.querySelector('[data-as="hist"]').onclick = historico;
   };
-  const render = () => {
-    vista++;
-    const n = conversa.turns.length;
-    desenharCab();
-    $("as-catalogo").classList.toggle("compacto", n > 0);   // com a conversa andando, os cartões encolhem e sobra altura
-    $("as-limpar-conv").disabled = !n;
-    chat.classList.toggle("vazio", !n);
-    chat.innerHTML = n ? conversa.turns.map(renderTurno).join("") : `<div class="as-vazio">
-        <div class="as-vazio-ico">${ico("bot")}</div>
-        <h3>Olá, ${esc(sessao.usuario)}!</h3>
-        <p class="mudo">Escolha uma análise rápida acima ou pergunte do seu jeito na caixa abaixo.</p>
-        <div class="as-exemplos"><span class="mudo pequeno">Experimente:</span>${PERGUNTAS_EXEMPLO.map((e) => `<button class="chip-ex" data-p="${esc(e)}">${esc(e)}</button>`).join("")}</div></div>`;
-    chat.querySelectorAll("[data-ver]").forEach((b) => (b.onclick = async () => {
-      const k = Number(b.dataset.ver), a = conversa.turns[k].answer, alvo = $("as-tab-" + k);
-      if (alvo.innerHTML) { alvo.innerHTML = ""; return; }
-      try { await linhasDoTurno(k); } catch (e) { aviso("Não foi possível montar a tabela: " + e.message); return; }
-      alvo.innerHTML = `${a.recalculada ? `<div class="mudo">Tabela recalculada com a base publicada em ${quandoLocal(pub.criada_em)} (a conversa guarda só o resumo da resposta).</div>` : ""}<div class="tabela-caixa" style="max-height:360px"><table><thead><tr>${a.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${a.rows.slice(0, 500).map((r) => `<tr>${r.map((v) => `<td>${esc(v ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${a.rows.length > 500 ? '<div class="mudo">Mostrando 500 linhas; exporte para ver todas.</div>' : ""}`;
+  // Tabela de uma resposta, aberta logo abaixo dela (rolar: leva a conversa até essa resposta).
+  const abrirTabela = async (k, rolar = false) => {
+    const alvo = chat.querySelector(`[data-tab="${k}"]`);
+    if (!alvo) return;
+    if (alvo.innerHTML && !rolar) { alvo.innerHTML = ""; return; }
+    let a;
+    try { a = await linhasDoTurno(k); } catch (e) { aviso("Não foi possível montar a tabela: " + e.message); return; }
+    if (!alvo.isConnected) return;
+    alvo.innerHTML = tabelaHtml(a);
+    if (!rolar) return;
+    const t = alvo.closest(".turno");
+    if (chat.scrollHeight > chat.clientHeight + 1) chat.scrollTop = Math.max(0, t.offsetTop - 10);
+    else t.scrollIntoView({ block: "start" });
+  };
+  const ligarChat = () => {
+    chat.querySelectorAll("[data-ver]").forEach((b) => (b.onclick = () => {
+      const k = Number(b.dataset.ver);
+      if (!balao) { abrirTabela(k); return; }
+      voltTabela = k; fecharVolt(false); irPara("Assistente Inteligente");
     }));
     chat.querySelectorAll("[data-exp-as]").forEach((b) => (b.onclick = async () => {
       let a;
@@ -2821,35 +2873,62 @@ function desenharAssistente() {
       exportarExcel("Assistente", a.headers, a.rows, (r) => r.map((v) => v ?? ""), [["Pergunta ao assistente", conversa.turns[Number(b.dataset.expAs)]?.question ?? ""]]);
     }));
     chat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
+  };
+  const render = () => {
+    vista++; emHist = false;
+    pararAuras(dono);
+    const n = conversa.turns.length, pend = voltConsulta && voltConsulta.conv === conversa ? voltConsulta.texto : null;
+    desenharCab();
+    aoDesenhar?.(n);
+    enviar.disabled = !!voltConsulta;
+    limpar.disabled = !n || !!voltConsulta;
+    chat.classList.toggle("vazio", !n && !pend);
+    chat.innerHTML = (n ? conversa.turns.map(renderTurno).join("") : pend ? "" : vazio()) + (pend ? htmlPensando(pend) : "");
+    ligarChat();
+    if (!n && !pend) { auraVolt(chat.querySelector(".volt-heroi .volt-av"), dono); return; }
     // A pergunta mais recente vai para o alto da conversa: a resposta é lida do começo, logo acima da caixa de
     // pergunta (resposta curta: a conversa simplesmente desce até o fim). No celular quem rola é a página.
-    const ult = n ? chat.lastElementChild : null;
-    if (!ult) return;
+    const ult = chat.lastElementChild;
     if (chat.scrollHeight > chat.clientHeight + 1) chat.scrollTop = Math.max(0, ult.offsetTop - 10);
     else { const r = ult.getBoundingClientRect(); if (r.top < 0 || r.top > innerHeight * 0.6) ult.scrollIntoView({ block: "start" }); }
   };
-  // Devolve true quando a pergunta foi respondida (a recusa do motor também é uma resposta).
-  const perguntar = async (texto) => {
+  // Devolve true quando a pergunta foi respondida (a recusa do motor também é uma resposta). Enquanto o Volt
+  // calcula, a pergunta já aparece na conversa com ele "pensando" (sem a tela de carregando por cima).
+  // digitado: o texto que estava na caixa (sai dela na hora; volta para ela se a consulta falhar).
+  const perguntar = async (texto, digitado = null) => {
     texto = String(texto || "").trim();
-    if (!texto) return false;
+    if (!texto || voltConsulta) return false;
     if (/ $/.test(texto) || texto === "Dossiê TAG") { campo.value = texto.trim() + " "; campo.focus(); return false; }
     // Contexto = consulta válida da última pergunta (chat_history.context do app).
-    const ultimo = conversa.turns.length ? conversa.turns[conversa.turns.length - 1].answer : null;
+    const conv = conversa;
+    const ultimo = conv.turns.length ? conv.turns[conv.turns.length - 1].answer : null;
     const prev = ultimo && ultimo.request && !ultimo.unavailable ? ultimo.request : null;
     let ok = false;
-    carregando("Consultando a base…");
+    voltConsulta = { texto, conv };
+    if (digitado !== null) campo.value = "";
+    enviar.disabled = true; limpar.disabled = true;
+    pararAuras(dono);
+    if (!conv.turns.length) { chat.innerHTML = ""; chat.classList.remove("vazio"); }
+    chat.insertAdjacentHTML("beforeend", htmlPensando(texto));
+    if (chat.scrollHeight > chat.clientHeight + 1) chat.scrollTop = chat.scrollHeight;
+    else chat.lastElementChild.scrollIntoView({ block: "nearest" });
+    const minhaVista = vista, t0 = performance.now();
+    await voltQuadro();   // desenha o "pensando" antes de calcular (o cálculo segura a tela)
     try {
       const md = await modeloAssistente(texto, prev);
       const a = Assist.responder(md, texto, prev);
-      conversa.turns.push({ question: texto, time: new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }), answer: a });
-      conversa.turns = conversa.turns.slice(-TURNOS_MAX);
-      if (conversa.title === "Nova conversa") conversa.title = texto.slice(0, 70);
-      guardarConversa(conversa);   // aparelho na hora; nuvem em seguida (sem internet, sobe depois)
+      conv.turns.push({ question: texto, time: new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }), answer: a });
+      conv.turns = conv.turns.slice(-TURNOS_MAX);
+      if (conv.title === "Nova conversa") conv.title = texto.slice(0, 70);
+      guardarConversa(conv);   // aparelho na hora; nuvem em seguida (sem internet, sobe depois)
       ok = true;
     } catch (e) { aviso("Falha ao consultar: " + e.message); }
-    finally { carregando(""); }
-    if (!chat.isConnected) return ok;   // saiu do Assistente enquanto consultava
-    if (ok) campo.value = "";   // se falhou, a pergunta fica no campo para tentar de novo
+    const resta = 350 - (performance.now() - t0);
+    if (resta > 0) await voltPausa(resta);   // o Volt "pensa" ao menos um instante: a resposta não pisca na tela
+    voltConsulta = null;
+    if (!chat.isConnected) { if (voltUi?.conectado()) voltUi.receber(); return ok; }   // trocou entre o balão e a tela cheia
+    if (!ok && digitado !== null && !campo.value) campo.value = digitado;   // falhou: a pergunta volta à caixa para tentar de novo
+    if (emHist || vista !== minhaVista) { enviar.disabled = false; limpar.disabled = !conversa.turns.length; return ok; }   // abriu as Conversas enquanto isso
     render();
     if (matchMedia("(pointer:fine)").matches) campo.focus();   // no celular não abre o teclado sozinho
     return ok;
@@ -2857,36 +2936,39 @@ function desenharAssistente() {
   // Botão TAG: o que for digitado em seguida é a TAG consultada (vira "TAG …" na pergunta).
   const ligarTag = (sim) => {
     modoTag = sim;
-    $("as-tag").classList.toggle("on", sim);
-    $("as-tag").setAttribute("aria-pressed", String(sim));
-    campo.placeholder = phPergunta(sim);
+    q("tag").classList.toggle("on", sim);
+    q("tag").setAttribute("aria-pressed", String(sim));
+    campo.placeholder = phPergunta(sim, balao || undefined);
   };
-  $("as-tag").onclick = () => { ligarTag(!modoTag); campo.focus(); };
-  $("as-form").onsubmit = async (e) => {
+  q("tag").onclick = () => { ligarTag(!modoTag); campo.focus(); };
+  q("form").onsubmit = async (e) => {
     e.preventDefault();
-    let t = campo.value.trim();
+    if (voltConsulta) return;
+    const digitado = campo.value;
+    let t = digitado.trim();
     const comTag = modoTag && !!t;
     if (comTag) t = "TAG " + t.replace(/^tag\b\s*[:=#-]?\s*/i, "");
-    if ((await perguntar(t)) && comTag && campo.isConnected) ligarTag(false);
+    if ((await perguntar(t, digitado)) && comTag && campo.isConnected) ligarTag(false);
   };
   campo.onkeydown = (e) => {
     if (e.key === "Escape" && (campo.value || modoTag)) { e.preventDefault(); campo.value = ""; ligarTag(false); }
     else if (e.key === "ArrowUp" && !campo.value && conversa.turns.length) { e.preventDefault(); campo.value = conversa.turns[conversa.turns.length - 1].question; }
     else if (e.key === "Backspace" && !campo.value && modoTag) ligarTag(false);
   };
-  $("as-catalogo").querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
-  $("as-limpar-conv").onclick = () => {
-    if (!conversa.turns.length) return;
-    conversa = { id: reqId(), title: "Nova conversa", turns: [] };
+  limpar.onclick = () => {
+    if (!conversa.turns.length || voltConsulta) return;
+    conversa = novaConversa();
     render();
     aviso("Conversa limpa. A anterior continua salva em Conversas.");
     campo.focus();
   };
   const historico = async () => {
     const minha = ++vista;
+    emHist = true;
+    pararAuras(dono);
     const cabHist = (titulo, extra = "") => {
-      cab.innerHTML = `<span class="as-cab-tit">${ico("history")}<b>${titulo}</b></span>${extra}<button class="btn mini" id="as-voltar">${ico("back")}Voltar à conversa</button>`;
-      $("as-voltar").onclick = () => render();
+      cab.innerHTML = `<span class="as-cab-tit">${ico("history")}<b>${titulo}</b></span>${extra}<button class="btn mini" data-as="voltar">${ico("back")}${balao ? "Voltar" : "Voltar à conversa"}</button>`;
+      cab.querySelector('[data-as="voltar"]').onclick = () => render();
     };
     cabHist("Conversas salvas");
     chat.classList.remove("vazio");
@@ -2895,12 +2977,13 @@ function desenharAssistente() {
     if (!chat.isConnected || minha !== vista) return;
     const lista = (nuvem ? nuvem.map((x) => ({ id: x.id, title: x.titulo, n: x.perguntas, quando: quandoLocal(x.atualizado_em) }))
       : conversas().map((c) => ({ id: c.id, title: c.title, n: c.turns.length, quando: c.updated ? new Date(c.updated).toLocaleString("pt-BR") : "" }))).filter((c) => idConversa(c.id));
-    const onde = nuvem ? "Suas conversas (as mesmas no celular e no computador)"
-      : nuvemConversas === "sem-tabela" ? "Conversas salvas neste aparelho" : "Conversas salvas neste aparelho (nuvem indisponível agora)";
-    cabHist(onde, lista.length ? '<button class="btn mini" id="as-apagar-todas">Apagar todas</button>' : "");
+    const onde = nuvem ? (balao ? "Suas conversas" : "Suas conversas (as mesmas no celular e no computador)")
+      : nuvemConversas === "sem-tabela" ? "Conversas salvas neste aparelho" : balao ? "Neste aparelho (nuvem fora agora)" : "Conversas salvas neste aparelho (nuvem indisponível agora)";
+    cabHist(onde, lista.length ? '<button class="btn mini" data-as="apagar-todas">Apagar todas</button>' : "");
     chat.innerHTML = `<div class="conv-lista">
       ${lista.map((c) => `<div class="conv-item"><button class="evento" data-c="${c.id}"><b>${esc(c.title)}</b><span class="mudo"> • ${fmt(c.n)} pergunta(s)${c.quando ? " • " + esc(c.quando) : ""}</span></button><button class="btn conv-apagar" data-apagar="${c.id}" title="Apagar esta conversa">✕</button></div>`).join("") || '<div class="mudo">Nenhuma conversa salva.</div>'}</div>`;
     chat.querySelectorAll("[data-c]").forEach((b) => (b.onclick = async () => {
+      if (voltConsulta) { aviso("Espere o Volt terminar a resposta."); return; }
       carregando("Abrindo a conversa…");
       let c = null;
       try { c = await abrirConversa(b.dataset.c); } finally { carregando(""); }
@@ -2912,15 +2995,131 @@ function desenharAssistente() {
       try { await apagarConversas(b.dataset.apagar); aviso("Conversa apagada."); } catch (e) { aviso(e.message); }
       historico();
     }));
-    if ($("as-apagar-todas")) $("as-apagar-todas").onclick = async () => {
+    const todas = cab.querySelector('[data-as="apagar-todas"]');
+    if (todas) todas.onclick = async () => {
       if (!confirm(nuvem ? "Apagar TODAS as suas conversas do Assistente (no celular e no computador)?" : "Apagar todas as conversas salvas neste aparelho?")) return;
       try { await apagarConversas(); aviso("Conversas apagadas."); render(); } catch (e) { aviso(e.message); }
     };
   };
+  const ui = {
+    perguntar, abrirTabela,
+    conectado: () => chat.isConnected,
+    // Resposta de uma pergunta feita na outra tela (balão ↔ tela cheia): entra na conversa, se ela estiver à vista.
+    receber: () => { if (emHist) { enviar.disabled = false; limpar.disabled = !conversa.turns.length; } else render(); },
+  };
+  voltUi = ui;
   render();
   if (matchMedia("(pointer:fine)").matches) campo.focus();
   sincronizarConversas();   // sobe o que ficou só neste aparelho, sem esperar
+  return ui;
 }
+
+// Tela cheia: o Volt no título, os selos (somente leitura e a base consultada), as análises rápidas em cartões com
+// ícone e a conversa num painel próprio, com a caixa de pergunta fixa embaixo e as respostas crescendo acima dela.
+let voltTabela = null;   // "Ver tabela" no balão: a tabela daquela resposta abre aqui, na tela cheia
+function desenharAssistente() {
+  if (!conversa) conversa = novaConversa();
+  fecharVolt(false);
+  const analise = ([t, d, p]) => `<button class="cat" data-p="${esc(p)}" title="${esc(t)}: ${esc(d)}">${ico(ICONE_ANALISE[t] || "bot")}<span class="cat-txt"><b>${esc(t)}</b><span class="mudo">${esc(d)}</span></span></button>`;
+  $("conteudo").innerHTML = `<div class="pagina assistente">
+    <div class="secao-topo"><div class="tit">
+      <div class="as-titulo">${voltAv("titulo")}<h2 class="titulo">Volt <span class="as-sub">· Assistente Inteligente</span></h2><span class="selos">
+        <span class="selo" title="O Volt só lê a base publicada: não altera, não envia e não apaga nenhum registro.">${ico("cadeado")}Somente leitura</span>${seloBaseAs()}</span></div>
+      <div class="mudo">Perguntas em português sobre a base publicada • sem IA externa: as respostas são calculadas aqui, no navegador</div></div></div>
+    <div class="catalogo" id="as-catalogo" role="group" aria-label="Análises rápidas">${Assist.CATALOGO.map(analise).join("")}</div>
+    <section class="superficie as-painel" aria-label="Conversa com o Volt">${htmlConversa(false)}</section></div>`;
+  ligarSeloBaseAs();
+  const cat = $("as-catalogo");
+  // Com a conversa andando, os cartões encolhem e sobra altura.
+  const ui = montarConversa($("conteudo").querySelector(".as-painel"), { aoDesenhar: (n) => cat.classList.toggle("compacto", n > 0) });
+  cat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => ui.perguntar(b.dataset.p)));
+  if (voltTabela !== null) { const k = voltTabela; voltTabela = null; ui.abrirTabela(k, true); }
+}
+
+// Balão flutuante: o botão redondo no canto de todas as telas (menos a do próprio Assistente), para quem tem a área
+// Assistente Inteligente no perfil (e fora de manutenção). Abre um painel por cima da tela, que fica onde está.
+const estreito = matchMedia("(max-width: 820px)");
+const TITULO_FAB = "Volt: pergunte sobre a base sem sair desta tela";
+let voltAberto = false;
+function voltStatus() {
+  if (!pub) return "";
+  return baseNova ? `<button type="button" class="volt-base" data-as="base" title="Publicada em ${dataBase(baseNova.criada_em)}; as respostas ainda usam a de ${dataBase(pub.criada_em)}.">${ico("refresh")}Base nova disponível: carregar</button>`
+    : `<span class="volt-on" title="As respostas usam a base publicada em ${dataBase(pub.criada_em)}">Pronto • base de ${dataBase(pub.criada_em)}</span>`;
+}
+function montarVolt() {
+  if ($("volt-fab")) return;
+  const b = document.createElement("button");
+  b.id = "volt-fab"; b.type = "button"; b.className = "volt-fab"; b.hidden = true; b.title = TITULO_FAB;
+  b.setAttribute("aria-label", "Volt, o assistente do GRD"); b.setAttribute("aria-expanded", "false"); b.setAttribute("aria-controls", "volt-painel");
+  b.innerHTML = `<span class="volt-fab-rot" aria-hidden="true">Pergunte ao Volt</span><span class="volt-fab-base"><span class="volt-fab-brilho"></span><span class="volt-fab-anel"></span>
+    <span class="volt-fab-orbe">${VOLT_RAIO}<svg class="x" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></span></span>`;
+  b.onclick = () => (voltAberto ? fecharVolt() : abrirVolt());
+  $("tela-app").appendChild(b);
+}
+function atualizarVolt() {
+  const fab = $("volt-fab");
+  if (!fab) return;
+  const pode = !!sessao && !$("tela-app").hidden && disponivel("Assistente Inteligente") && atual !== "Assistente Inteligente";
+  fab.hidden = !pode;
+  document.body.classList.toggle("com-volt", pode);
+  if (!pode) { fecharVolt(false); $("volt-dica")?.remove(); return; }
+  const st = document.querySelector('#volt-painel [data-as="status"]');
+  if (st) st.innerHTML = voltStatus();   // base recarregada: o balão aberto mostra a data nova
+}
+function abrirVolt() {
+  if (!sessao || !disponivel("Assistente Inteligente") || atual === "Assistente Inteligente") return;
+  $("volt-dica")?.remove();
+  if (estreito.matches) { irPara("Assistente Inteligente"); return; }   // celular: a conversa em tela cheia
+  if (voltAberto) { $("volt-painel")?.querySelector('[data-as="q"]')?.focus(); return; }
+  if (!conversa) conversa = novaConversa();
+  const p = document.createElement("section");
+  p.id = "volt-painel"; p.className = "volt-painel";
+  p.setAttribute("role", "dialog"); p.setAttribute("aria-label", "Volt, o assistente do GRD");
+  p.innerHTML = `<header class="volt-topo">${voltAv("topo")}<div class="volt-id"><b>Volt</b><span class="volt-status" data-as="status">${voltStatus()}</span></div>
+      <button type="button" class="btn volt-acao" data-as="cheia" title="Abrir em tela cheia (Assistente Inteligente)" aria-label="Abrir em tela cheia">${ico("expandir")}</button>
+      <button type="button" class="btn volt-acao" data-as="fechar" title="Fechar (Esc)" aria-label="Fechar o Volt">${ico("fechar")}</button></header>
+    <div class="volt-corpo">${htmlConversa(true)}</div>`;
+  $("tela-app").appendChild(p);
+  voltAberto = true;
+  document.body.classList.add("volt-aberto");
+  const fab = $("volt-fab");
+  fab.classList.add("aberto"); fab.setAttribute("aria-expanded", "true"); fab.title = "Fechar o Volt";
+  p.querySelector('[data-as="fechar"]').onclick = () => fecharVolt();
+  p.querySelector('[data-as="cheia"]').onclick = () => { fecharVolt(false); irPara("Assistente Inteligente"); };
+  p.querySelector(".volt-topo").addEventListener("click", (e) => { if (e.target.closest('[data-as="base"]')) atualizarBase(); });
+  montarConversa(p.querySelector(".volt-corpo"), { balao: true });
+}
+function fecharVolt(focar = true) {
+  pararAuras("balao");
+  $("volt-painel")?.remove();
+  const estava = voltAberto;
+  voltAberto = false;
+  document.body.classList.remove("volt-aberto");
+  const fab = $("volt-fab");
+  if (!fab) return;
+  fab.classList.remove("aberto"); fab.setAttribute("aria-expanded", "false"); fab.title = TITULO_FAB;
+  if (focar && estava && !fab.hidden) fab.focus();
+}
+// Apresentação: na primeira vez que o botão aparece para a conta neste aparelho, o Volt se apresenta num balãozinho.
+function apresentarVolt() {
+  const fab = $("volt-fab");
+  if (!sessao || !fab || fab.hidden || voltAberto || $("volt-dica") || document.querySelector(".tour")) return;
+  const chave = "grd-web-volt-visto:" + sessao.usuario;
+  try { if (localStorage.getItem(chave)) return; localStorage.setItem(chave, "1"); } catch { return; }
+  const nome = voltNome();
+  const d = document.createElement("div");
+  d.id = "volt-dica"; d.className = "volt-dica"; d.setAttribute("role", "status");
+  d.innerHTML = `<button type="button" class="volt-dica-x" aria-label="Fechar">×</button><b>${nome ? "Oi, " + esc(nome) + "! " : "Oi! "}Eu sou o Volt ⚡</b><span>O assistente do GRD. Clique para perguntar sobre a base, de qualquer tela.</span>`;
+  $("tela-app").appendChild(d);
+  d.onclick = (e) => { d.remove(); if (!e.target.closest(".volt-dica-x")) abrirVolt(); };
+  setTimeout(() => d.remove(), 15000);
+}
+// Esc fecha o balão (o campo de pergunta e os filtros de coluna usam o Esc antes).
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !voltAberto || e.defaultPrevented || document.querySelector(".tour, .modal-fundo")) return;
+  fecharVolt();
+});
+estreito.addEventListener("change", () => { if (estreito.matches) fecharVolt(false); });
 
 // ---------------- Automações (executor próprio do notebook: agendamentos, e-mails programados, fila e histórico) ----------------
 // Quem roda é o notebook (tarefa "GRD Automacoes Nuvem", sem o programa servidor). A ponte traz a fotografia

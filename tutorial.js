@@ -4,6 +4,7 @@ const VISTO = "grd-web-tutorial-visto";
 
 // alvo: seletor CSS do elemento destacado (sem alvo = balão no centro).
 // area: área a abrir antes do passo. acao: função opcional executada antes de destacar.
+// se: condição opcional (recebe as opções do tutorial); sem ela, o passo nem entra na conta.
 const PASSOS = [
   { titulo: "Bem-vindo ao GRD na web", texto: "Este tutorial mostra, em poucos passos, como consultar a base do GRD pelo navegador ou pelo celular. Os dados são os mesmos do app e da nuvem. Consultas não alteram nada; ações (consolidar, planejamento, automações, backup) viram <b>pedidos</b> que o notebook executa com as regras do servidor. Use <b>Próximo</b> ou as setas do teclado; <b>Esc</b> fecha." },
   { area: "Início", alvo: "#lateral", titulo: "Barra de navegação", texto: "As mesmas áreas do app, nos mesmos grupos. <b>Clique no nome de um grupo</b> (a seta) para recolher ou abrir. Áreas <b>acesas</b> abrem aqui; as <b>apagadas</b> ou não fazem parte do seu perfil ou existem só no app instalado. Passe o mouse sobre uma área apagada para ver o motivo. O botão <b>Navegação</b> recolhe a barra." },
@@ -13,6 +14,7 @@ const PASSOS = [
   { area: "Início", alvo: "[data-tour=inicio-cartoes]", titulo: "Cartões clicáveis", texto: "Os números principais e, embaixo, a <b>variação desde o dia anterior</b> (▲ subiu, ▼ caiu), tirada dos Indicadores. <b>Clique num cartão</b> para abrir os registros correspondentes, por exemplo as reprovações atuais em Pendências." },
   { area: "Início", alvo: "[data-tour=inicio-modulos]", titulo: "Módulos do sistema", texto: "Atalhos para cada área, com uma linha do que ela faz; os de <b>Operação diária</b>, os mais usados, ficam maiores. Passe o mouse num módulo e clique na <b>estrela</b> para fixá-lo no <b>acesso rápido</b>, no alto da tela." },
   { area: "Início", alvo: "#rodape", titulo: "Barra de status", texto: "Embaixo de todas as telas: se a nuvem está respondendo (e em quanto tempo), se o <b>notebook está ligado</b> para executar os pedidos e qual base você está vendo. Quando sai base nova, ela avisa aqui; clique para carregar." },
+  { area: "Início", alvo: "#volt-fab", se: (o) => o.comVolt, titulo: "Volt, o assistente", texto: "Este botão redondo abre o <b>Volt</b>, o assistente do GRD, por cima de qualquer tela: pergunte em português sobre a base publicada (por exemplo, <i>quantos reprovados tem na instrumentação?</i>) sem sair de onde está. A conversa é a mesma da área <b>Assistente Inteligente</b>, onde ela abre em tela cheia. No celular, o botão leva direto para lá." },
   { area: "Visão geral", alvo: "[data-tour=filtros]", titulo: "Visão geral: filtros", texto: "Escolha pasta, disciplina da taxonomia, situação atual, GRD ou um texto. <b>Todos os cartões e gráficos são recalculados</b> só com o que passa no filtro. Uma faixa âmbar avisa quando há filtro ativo; <b>Limpar filtros</b> volta ao total." },
   { area: "Visão geral", alvo: "[data-tour=visao-cartoes]", titulo: "Indicadores", texto: "Registros consolidados, taxonomias, GRDs e a situação na última GRD de cada taxonomia, com o percentual. Clique para abrir os registros." },
   { area: "Visão geral", alvo: ".rosca", titulo: "Gráficos que filtram", texto: "Passe o mouse para ver as quantidades. <b>Clique numa fatia ou na legenda</b> (por exemplo, Reprovadas) para filtrar a página inteira; clique de novo para tirar o filtro." },
@@ -25,11 +27,12 @@ const PASSOS = [
   { titulo: "Pronto!", texto: "Na tela de entrada, a opção <b>Lembrar meu acesso neste aparelho</b> evita digitar a senha toda vez. Use-a só no seu celular ou computador pessoal. Você pode rever este tutorial quando quiser pelo botão <b>Tutorial</b> no topo." },
 ];
 
-let indice = 0, irPara = null, camada = null;
+let indice = 0, irPara = null, camada = null, passos = PASSOS;
 
-export function iniciarTutorial(navegar, { automatico = false } = {}) {
-  if (automatico && localStorage.getItem(VISTO)) return;
+export function iniciarTutorial(navegar, opcoes = {}) {
+  if (opcoes.automatico && localStorage.getItem(VISTO)) return;
   irPara = navegar;
+  passos = PASSOS.filter((p) => !p.se || p.se(opcoes));
   indice = 0;
   montar();
   mostrar();
@@ -51,7 +54,7 @@ function montar() {
   camada.querySelector(".tour-x").onclick = () => fechar(true);
   camada.querySelector(".tour-pular").onclick = () => fechar(true);
   camada.querySelector(".tour-ant").onclick = () => ir(-1);
-  camada.querySelector(".tour-prox").onclick = () => (indice >= PASSOS.length - 1 ? fechar(true) : ir(1));
+  camada.querySelector(".tour-prox").onclick = () => (indice >= passos.length - 1 ? fechar(true) : ir(1));
   addEventListener("keydown", teclas);
   addEventListener("resize", posicionar);
 }
@@ -59,27 +62,28 @@ function montar() {
 function teclas(e) {
   if (!camada) return;
   if (e.key === "Escape") fechar(true);
-  else if (e.key === "ArrowRight") indice >= PASSOS.length - 1 ? fechar(true) : ir(1);
+  else if (e.key === "ArrowRight") indice >= passos.length - 1 ? fechar(true) : ir(1);
   else if (e.key === "ArrowLeft") ir(-1);
 }
 
 function ir(delta) {
-  indice = Math.max(0, Math.min(PASSOS.length - 1, indice + delta));
+  indice = Math.max(0, Math.min(passos.length - 1, indice + delta));
   mostrar();
 }
 
 function mostrar() {
-  const p = PASSOS[indice];
+  const p = passos[indice];
   const atual = document.getElementById("trilha")?.textContent || "";
   if (p.area && !atual.endsWith(p.area.toUpperCase())) irPara(p.area);
   const balao = camada.querySelector(".tour-balao");
-  camada.querySelector(".tour-passo").textContent = `TUTORIAL • PASSO ${indice + 1} DE ${PASSOS.length}`;
+  camada.querySelector(".tour-passo").textContent = `TUTORIAL • PASSO ${indice + 1} DE ${passos.length}`;
   camada.querySelector("h3").textContent = p.titulo;
   camada.querySelector("p").innerHTML = p.texto;
-  camada.querySelector(".tour-pontos").innerHTML = PASSOS.map((_, i) => `<i class="${i === indice ? "on" : i < indice ? "feito" : ""}"></i>`).join("");
+  camada.querySelector(".tour-pontos").innerHTML = passos.map((_, i) => `<i class="${i === indice ? "on" : i < indice ? "feito" : ""}"></i>`).join("");
   camada.querySelector(".tour-ant").disabled = indice === 0;
-  camada.querySelector(".tour-prox").textContent = indice === PASSOS.length - 1 ? "Concluir" : "Próximo";
-  const alvo = p.alvo && [...document.querySelectorAll(p.alvo)].find((el) => el.offsetParent !== null);
+  camada.querySelector(".tour-prox").textContent = indice === passos.length - 1 ? "Concluir" : "Próximo";
+  // Visível = tem caixa na tela (vale também para o que fica fixo no canto, como o botão do Volt).
+  const alvo = p.alvo && [...document.querySelectorAll(p.alvo)].find((el) => el.getClientRects().length > 0);
   camada.classList.toggle("sem-alvo", !alvo);
   camada._alvo = alvo || null;
   if (alvo) alvo.scrollIntoView({ block: "nearest", inline: "nearest" });
