@@ -1,7 +1,7 @@
-// App instalável do GRD: o app É o site. Sempre busca a versão publicada (rede primeiro);
-// a cópia local só serve para abrir a tela quando não há internet.
+// App instalÃ¡vel do GRD: o app Ã‰ o site. Sempre busca a versÃ£o publicada (rede primeiro);
+// a cÃ³pia local sÃ³ serve para abrir a tela quando nÃ£o hÃ¡ internet.
 // Dados da nuvem (Supabase) nunca passam por aqui nem ficam guardados no aparelho.
-const VERSAO = "grd-app-2026-12-13d";
+const VERSAO = "grd-app-2026-12-15a";
 const ARQUIVOS = ["./", "index.html", "style.css", "app.js", "assistente.js", "tutorial.js", "esquema.js", "config.js", "eletrico.js",
   "fundo.jpg", "manifest.json", "icone-192.png", "icone-512.png", "icone-maskable.png", "icone-apple.png", "favicon.ico"];
 
@@ -18,10 +18,10 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== self.location.origin) return;  // nuvem e outros sites: direto, sem cópia
+  if (req.method !== "GET" || url.origin !== self.location.origin) return;  // nuvem e outros sites: direto, sem cÃ³pia
   e.respondWith((async () => {
     try {
-      const resp = await fetch(req, { cache: "no-cache" });  // revalida: publicou no GitHub, o app já mostra
+      const resp = await fetch(req, { cache: "no-cache" });  // revalida: publicou no GitHub, o app jÃ¡ mostra
       if (resp.ok && resp.type === "basic") {
         const copia = resp.clone();
         caches.open(VERSAO).then((c) => c.put(req, copia));
@@ -36,8 +36,8 @@ self.addEventListener("fetch", (e) => {
   })());
 });
 
-// Notificações do app: enviadas pela ponte do notebook e cifradas para este aparelho.
-// Com o app aberto e em primeiro plano, a notificação aparece sem som.
+// NotificaÃ§Ãµes do app: enviadas pela ponte do notebook e cifradas para este aparelho.
+// Com o app aberto e em primeiro plano, a notificaÃ§Ã£o aparece sem som.
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { corpo: e.data ? e.data.text() : "" }; }
@@ -52,7 +52,7 @@ self.addEventListener("push", (e) => {
   })());
 });
 
-// Clique: abre o app (ou traz a janela aberta para a frente) já na tela do aviso.
+// Clique: abre o app (ou traz a janela aberta para a frente) jÃ¡ na tela do aviso.
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const alvo = e.notification.data || {};

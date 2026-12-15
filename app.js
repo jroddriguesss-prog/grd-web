@@ -1629,7 +1629,8 @@ function guardarOpcoes(area, opcoes) {
   if (!history.state?.grd || history.state.area !== area) return;
   try { history.replaceState({ ...history.state, opcoes }, ""); } catch { /* sem histórico */ }
 }
-function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0 } = {}) {
+function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0, lote = false } = {}) {
+  if (lote) return desenharLote();
   const recs = base.consulta.records;
   const discs = ["Todas", ...new Set(recs.map((r) => r.raw[7]).filter(Boolean))];
   const sts = ["Todos", ...new Set(recs.map((r) => r.per_grd).filter(Boolean))];
@@ -1637,6 +1638,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
   const marcado = (v) => (v ? " checked" : "");
   $("conteudo").innerHTML = `<div class="pagina" style="gap:7px">
     ${secao("Central de consulta", "Pesquisa somente leitura • base publicada")}
+    ${abasConsulta("Consulta individual")}
     <div class="superficie filtros" data-tour="filtros" style="padding:8px">
       <label style="flex:4">Pesquisar<input id="c-termo" type="search" placeholder="Taxonomia, TAG ou comentário" value="${esc(termo)}"></label>
       <label style="flex:1">GRD exata<input id="c-grd" type="text" placeholder="ex.: 00405" style="min-width:110px" value="${esc(grd)}"></label>
@@ -1658,6 +1660,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
       <button class="btn" id="c-copiar" disabled>Copiar taxonomia</button>
       <button class="btn" id="c-rastro" disabled>${ico("trace")}Rastreabilidade</button>
     </div></div>`;
+  ligarAbasConsulta();
   let escolhido = null;
   const acoes = () => {
     const r = escolhido, c = caminhoFonte(r), st = r ? estadoFonte(r) : "";
@@ -1701,6 +1704,418 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
   $("c-copiar").onclick = () => escolhido && copiar(escolhido.raw[0], "Taxonomia copiada");
   $("c-rastro").onclick = () => escolhido && irPara("Rastreabilidade", { termo: escolhido.tag });
   aplicar(Number(pagina) || 0);
+}
+
+// =====================================================================================
+// Consulta em lote (lote.py / qt_pages.BatchPage): uma lista (Excel, CSV ou colada) pesquisada de uma
+// vez na base publicada, com os mesmos modos, resultados e as cinco abas da exportação do app.
+// O arquivo é lido só no navegador: nada da lista sai do aparelho.
+// =====================================================================================
+const MODOS_LOTE = ["TAG exata", "Taxonomia completa exata", "Taxonomia sem revisão exata", "GRD exata", "Taxonomia + REV"];
+const LIMITE_LOTE = 100000;
+const VISOES_LOTE = ["Ocorrências", "Situação atual", "Não localizados / filtrados", "Todas as entradas"];
+const ESTADOS_LOTE = ["ENCONTRADO", "NÃO LOCALIZADO", "EXCLUÍDO PELOS FILTROS", "INVÁLIDO"];
+const CAB_ENTRADAS = ["Linha Excel", "Valor importado", "REV", "Resultado", "Ocorrências no banco", "Ocorrências nos filtros", "Entrada repetida", "Observação"];
+const CAB_SITUACAO = ["Taxonomia sem revisão", "REV", "TAG", "Última GRD", "Status última", "Situação da fonte", "Ocorrências no banco"];
+const CAB_LOTE_EXCEL = ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"];
+const valoresLoteExcel = (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r),
+  r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]];
+const FILTROS_LOTE = { disc: "Todas", status: "Todos", situacao: "Todos", conf: false, ultRev: false, ultEnvio: false };
+const loteEstado = { colar: false, arquivo: null, aba: "", coluna: "A", primeira: 2, modo: MODOS_LOTE[0], colRev: "B", colado: "",
+  visao: VISOES_LOTE[0], filtros: { ...FILTROS_LOTE }, resultado: null, assinatura: "" };
+
+// Comparação exata como no app (consulta.folded): sem tirar acentos, só maiúsculas/minúsculas e espaços nas pontas.
+const exatoLote = (s) => String(s ?? "").trim().normalize("NFKC").toLowerCase();
+// Taxonomia sem revisão do registro (consulta.Record.base): o sufixo "_REV" sai só quando é a própria REV.
+function semRevisaoLote(r) {
+  const t = String(r.raw[0] ?? "").trim(), v = String(r.raw[1] ?? "").trim();
+  return v && t.toUpperCase().endsWith("_" + v.toUpperCase()) && t.length > v.length + 1 ? t.slice(0, -v.length - 1) : t;
+}
+function numeroColuna(letras) {
+  const s = String(letras ?? "").trim().toUpperCase();
+  if (!/^[A-Z]{1,3}$/.test(s)) return 0;
+  const n = [...s].reduce((a, c) => a * 26 + c.charCodeAt(0) - 64, 0);
+  return n <= 16384 ? n : 0;
+}
+
+// ---------- Leitura do Excel no navegador (XLSX/XLSM, inclusive "Open XML Strict") ----------
+const ENTIDADES_XML = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
+const desescaparXml = (s) => s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (m, h, d, n) => (h ? String.fromCodePoint(parseInt(h, 16)) : d ? String.fromCodePoint(Number(d)) : ENTIDADES_XML[n] ?? m));
+const atributoXml = (s, nome) => { const m = new RegExp(`(?:^|\\s)(?:\\w+:)?${nome}="([^"]*)"`).exec(s); return m ? desescaparXml(m[1]) : null; };
+// Texto de uma célula/string compartilhada: junta os trechos <t>, sem a leitura fonética (<rPh>).
+function textoRunsXml(xml) {
+  let s = "";
+  for (const m of xml.replace(/<(?:\w+:)?rPh\b[\s\S]*?<\/(?:\w+:)?rPh>/g, "").matchAll(/<(?:\w+:)?t(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?t>/g)) s += m[1];
+  return desescaparXml(s).replace(/_x([0-9A-Fa-f]{4})_/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+}
+async function abrirZip(buf) {
+  const u = new Uint8Array(buf), v = new DataView(buf), dec = new TextDecoder();
+  let e = -1;
+  for (let i = u.length - 22; i >= Math.max(0, u.length - 65557); i--) if (v.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error("o arquivo não é um Excel .xlsx/.xlsm válido (salve no Excel como \"Pasta de Trabalho do Excel\").");
+  const itens = new Map();
+  let p = v.getUint32(e + 16, true);
+  for (let k = v.getUint16(e + 10, true); k > 0; k--) {
+    if (p + 46 > u.length || v.getUint32(p, true) !== 0x02014b50) throw new Error("pacote do Excel danificado.");
+    const ln = v.getUint16(p + 28, true);
+    itens.set(dec.decode(u.subarray(p + 46, p + 46 + ln)).replace(/^\//, "").toLowerCase(),
+      { metodo: v.getUint16(p + 10, true), tam: v.getUint32(p + 20, true), off: v.getUint32(p + 42, true) });
+    p += 46 + ln + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return async (nome) => {
+    const it = itens.get(nome.toLowerCase());
+    if (!it) return null;
+    const ini = it.off + 30 + v.getUint16(it.off + 26, true) + v.getUint16(it.off + 28, true), dados = u.subarray(ini, ini + it.tam);
+    if (it.metodo === 0) return dec.decode(dados);
+    if (it.metodo !== 8 || typeof DecompressionStream === "undefined") throw new Error("compressão do Excel não suportada neste navegador.");
+    return new Response(new Blob([dados]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+  };
+}
+async function lerExcelLote(buf) {
+  const parte = await abrirZip(buf);
+  const wb = await parte("xl/workbook.xml");
+  if (!wb) throw new Error("o arquivo não tem uma pasta de trabalho do Excel.");
+  const rels = new Map();
+  for (const m of ((await parte("xl/_rels/workbook.xml.rels")) || "").matchAll(/<(?:\w+:)?Relationship\b([^>]*)>/g)) rels.set(atributoXml(m[1], "Id"), atributoXml(m[1], "Target") || "");
+  const compartilhados = [];
+  const ss = await parte("xl/sharedStrings.xml");
+  if (ss) for (const m of ss.matchAll(/<(?:\w+:)?si\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?si>)/g)) compartilhados.push(m[1] ? textoRunsXml(m[1]) : "");
+  const abas = [];
+  for (const m of wb.matchAll(/<(?:\w+:)?sheet\b([^>]*?)\/?>/g)) {
+    const alvo = rels.get(atributoXml(m[1], "id")) || "";
+    abas.push({ nome: atributoXml(m[1], "name") || `Aba ${abas.length + 1}`, oculta: (atributoXml(m[1], "state") || "visible") !== "visible",
+      caminho: alvo.startsWith("/") ? alvo.slice(1) : "xl/" + alvo.replace(/^\.\//, ""), linhas: null });
+  }
+  if (!abas.length) throw new Error("nenhuma aba encontrada no arquivo.");
+  return { abas, linhas: async (aba) => aba.linhas || (aba.linhas = lerAbaXml((await parte(aba.caminho)) || "", compartilhados)) };
+}
+// Linhas da aba: Map(número da linha → células por coluna), cada célula { v: texto, erro }. Como lote.read_input:
+// número inteiro vira texto sem ",0"; erro do Excel, valor lógico e fórmula sem valor salvo ficam marcados.
+function lerAbaXml(xml, ss) {
+  const linhas = new Map();
+  let n = 0;
+  for (const m of xml.matchAll(/<(?:\w+:)?row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?row>)/g)) {
+    n = Number(atributoXml(m[1], "r")) || n + 1;
+    if (!m[2]) continue;
+    const cel = [];
+    let c = 0;
+    for (const k of m[2].matchAll(/<(?:\w+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?c>)/g)) {
+      const ref = atributoXml(k[1], "r");
+      c = ref ? numeroColuna(ref.replace(/\d+$/, "")) : c + 1;
+      if (!c) continue;
+      const t = atributoXml(k[1], "t") || "n", corpo = k[2] || "";
+      const vm = /<(?:\w+:)?v>([\s\S]*?)<\/(?:\w+:)?v>/.exec(corpo);
+      let v = vm && vm[1] !== "" ? desescaparXml(vm[1]) : null, erro = "";   // <v></v> vazio = sem valor salvo
+      if (t === "s") v = v === null ? null : ss[Number(v)] ?? "";
+      else if (t === "inlineStr") v = textoRunsXml(corpo);
+      else if (t === "e") erro = "Célula vazia ou erro Excel";
+      else if (t === "b" && v !== null) { v = v === "1" ? "VERDADEIRO" : "FALSO"; erro = "Valor lógico inválido"; }
+      else if (t === "n" && v !== null) { const x = Number(v); if (Number.isInteger(x)) v = String(x); }
+      if (v === null && !erro && /<(?:\w+:)?f\b/.test(corpo)) erro = "Fórmula sem valor salvo: abra no Excel, recalcule e salve.";
+      if (v === null && !erro) continue;
+      cel[c - 1] = { v: v ?? "", erro };
+    }
+    if (cel.length) linhas.set(n, cel);
+  }
+  return linhas;
+}
+// Lista em texto (CSV/TXT ou colada do Excel): colunas separadas por tabulação, ";" ou uma coluna só.
+function lerTextoLote(texto) {
+  const ls = String(texto).replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
+  const sep = ls.some((l) => l.includes("\t")) ? "\t" : ls.some((l) => l.includes(";")) ? ";" : null;
+  const linhas = new Map();
+  ls.forEach((l, i) => { if (l.trim()) linhas.set(i + 1, (sep ? l.split(sep) : [l]).map((v) => ({ v: v.trim(), erro: "" }))); });
+  return linhas;
+}
+function decodificarTexto(buf) {
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch { return new TextDecoder("windows-1252").decode(buf); }
+}
+
+// ---------- Pesquisa (lote.read_input / entry_key / record_key / run) ----------
+function entradasLote(linhas, c, primeira, r) {
+  const ns = [...linhas.keys()].filter((n) => n >= primeira).sort((a, b) => a - b), out = [];
+  for (const n of ns) {
+    const cel = linhas.get(n), a = cel[c - 1], b = r ? cel[r - 1] : null;
+    if (!a && !b) continue;
+    if (out.length >= LIMITE_LOTE) throw new Error("Limite de 100.000 linhas por consulta. Divida a lista.");
+    const valor = String(a?.v ?? "").trim(), rev = String(b?.v ?? "").trim();
+    out.push({ linha: n, valor, rev, erro: a?.erro || b?.erro || (valor ? "" : "Célula vazia ou erro Excel") });
+  }
+  if (!out.length) throw new Error("Nenhum valor encontrado. Confira aba, coluna e primeira linha.");
+  return out;
+}
+function chaveEntradaLote(e, modo) {
+  if (e.erro) return null;
+  if (modo === "GRD exata") { const m = /^GRD[ -]*(\d+)(?:_\d{2})?$/i.exec(e.valor); return chaveGrd(m ? m[1] : e.valor) || null; }
+  if (modo === "Taxonomia + REV") { const [b, v] = separarRevisao(e.valor, e.rev); return b && v ? b.toUpperCase() + "\u0001" + v : null; }
+  return exatoLote(e.valor) || null;
+}
+function chavesRegistroLote(r, modo) {
+  if (modo === "GRD exata") return String(r.raw[2] ?? "").split(",").map(chaveGrd);
+  if (modo === "TAG exata") return [exatoLote(r.tag)];
+  if (modo === "Taxonomia completa exata") return [exatoLote(r.raw[0])];
+  if (modo === "Taxonomia + REV") return [chaveRevisao(r).join("\u0001")];
+  return [exatoLote(semRevisaoLote(r))];
+}
+function executarLote(entradas, modo, f) {
+  const recs = base.consulta.records;
+  const sel = f.ultRev || f.ultEnvio ? selecoesDaBase(recs) : null;
+  const elegivel = (r) => (!f.ultRev || sel.ultRev.has(r)) && (!f.ultEnvio || sel.ultEnvio.has(r)) && (f.conf || !r.conflict)
+    && (f.disc === "Todas" || r.raw[7] === f.disc) && (f.status === "Todos" || r.per_grd === f.status) && (f.situacao === "Todos" || r.latest === f.situacao);
+  const indice = new Map();
+  recs.forEach((r, i) => {
+    for (const k of new Set(chavesRegistroLote(r, modo))) {
+      if (!k) continue;
+      let l = indice.get(k);
+      if (!l) indice.set(k, (l = []));
+      l.push(i);
+    }
+  });
+  const escolhidos = new Set(), vistos = new Set();
+  const achados = entradas.map((e) => {
+    const k = chaveEntradaLote(e, modo), todos = k === null ? [] : indice.get(k) || [], ok = todos.filter((i) => elegivel(recs[i]));
+    const repetida = k !== null && vistos.has(k);
+    if (k !== null) vistos.add(k);
+    ok.forEach((i) => escolhidos.add(i));
+    return { ...e, estado: k === null ? "INVÁLIDO" : ok.length ? "ENCONTRADO" : todos.length ? "EXCLUÍDO PELOS FILTROS" : "NÃO LOCALIZADO", noBanco: todos.length, nosFiltros: ok.length, repetida };
+  });
+  const registros = [...escolhidos].sort((a, b) => a - b).map((i) => recs[i]);
+  // Situação atual: a última GRD de cada taxonomia + REV em toda a base, não só nos filtros (como no app).
+  const chaves = new Set(registros.map((r) => chaveRevisao(r).join("\u0001"))), grupos = new Map();
+  for (const r of recs) {
+    const k = chaveRevisao(r).join("\u0001");
+    if (!chaves.has(k)) continue;
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(r);
+  }
+  const atual = [...grupos.keys()].sort().map((k) => {
+    const rs = grupos.get(k), grds = [...new Set(rs.map((r) => chaveGrd(r.raw[2])))];
+    const ult = grds.length && grds.every((g) => /^\d+$/.test(g)) ? grds.reduce((a, b) => (Number(b) > Number(a) ? b : a)) : grds.length === 1 ? grds[0] : "";
+    const [b, v] = k.split("\u0001");
+    return { base: b, rev: v, tag: rs[0].tag, grd: /^\d+$/.test(ult) ? ult.padStart(5, "0") : ult, status: rs[0].latest,
+      fonte: [...new Set(rs.filter((r) => chaveGrd(r.raw[2]) === ult).map(estadoFonte))].sort().join(" / ") || "REVISAR", n: rs.length };
+  });
+  return { modo, registros, atual, achados, quando: new Date() };
+}
+
+// ---------- Tela ----------
+const abasConsulta = (aba) => `<div class="abas abas-consulta">${["Consulta individual", "Consulta em lote"].map((a) =>
+  `<button class="aba-btn${a === aba ? " on" : ""}" data-consulta="${a}">${ico(a === "Consulta em lote" ? "layers" : "search")}${a}</button>`).join("")}</div>`;
+function ligarAbasConsulta() {
+  document.querySelectorAll("#conteudo [data-consulta]").forEach((b) => (b.onclick = () => {
+    if (b.classList.contains("on")) return;
+    if (b.dataset.consulta === "Consulta em lote") { desenharLote(); guardarOpcoes("Central de consulta", { lote: true }); }
+    else desenharConsulta();
+  }));
+}
+const assinaturaLote = (L = loteEstado) => JSON.stringify([L.colar, L.colar ? L.colado : L.arquivo?.nome ?? "", L.colar ? "" : L.aba, L.coluna.trim().toUpperCase(), L.primeira,
+  L.modo, L.modo === "Taxonomia + REV" ? L.colRev.trim().toUpperCase() : "", L.filtros]);
+function desenharLote() {
+  const L = loteEstado, f = L.filtros, recs = base.consulta.records;
+  const discs = ["Todas", ...new Set(recs.map((r) => r.raw[7]).filter(Boolean))];
+  const sts = ["Todos", ...new Set(recs.map((r) => r.per_grd).filter(Boolean))];
+  const atuais = ["Todos", ...new Set(recs.map((r) => r.latest).filter(Boolean))];
+  const marcado = (v) => (v ? " checked" : "");
+  const abasArq = L.arquivo?.abas || [];
+  $("conteudo").innerHTML = `<div class="pagina" style="gap:7px">
+    ${secao("Central de consulta", "Consulta em lote • lista pesquisada de uma vez na base publicada • o arquivo é lido só neste aparelho")}
+    ${abasConsulta("Consulta em lote")}
+    <div class="superficie filtros lote-filtros" data-tour="filtros" style="padding:8px">
+      <label>Origem da lista<select id="l-origem">${opcoes(["Arquivo Excel", "Colar lista"], L.colar ? "Colar lista" : "Arquivo Excel")}</select></label>
+      <div class="lote-arquivo"${L.colar ? " hidden" : ""}><input id="l-arquivo" type="file" accept=".xlsx,.xlsm,.csv,.txt" hidden>
+        <button class="btn" id="l-importar">${ico("files")}Importar Excel</button><span class="mudo" id="l-nome" title="${esc(L.arquivo?.nome || "")}">${esc(L.arquivo?.nome || "Nenhuma lista selecionada")}</span></div>
+      <label${L.colar ? " hidden" : ""}>Aba<select id="l-aba"${abasArq.length ? "" : " disabled"}>${abasArq.length ? abasArq.map((a) => `<option value="${esc(a.nome)}"${a.nome === L.aba ? " selected" : ""}>${esc(a.nome)}${a.oculta ? " (oculta)" : ""}</option>`).join("") : "<option>—</option>"}</select></label>
+      <label>Coluna dos itens<input id="l-col" type="text" value="${esc(L.coluna)}" maxlength="3" style="width:78px;min-width:0" placeholder="Ex.: A"></label>
+      <label>Primeira linha<input id="l-prim" type="number" min="1" max="1048576" value="${L.primeira}" style="width:96px"></label>
+      <label>Modo de pesquisa<select id="l-modo">${opcoes(MODOS_LOTE, L.modo)}</select></label>
+      <label title="Usada só no modo Taxonomia + REV">Coluna REV<input id="l-rev" type="text" value="${esc(L.colRev)}" maxlength="3" style="width:78px;min-width:0"${L.modo === "Taxonomia + REV" ? "" : " disabled"}></label>
+      <span class="lote-quebra"></span>
+      <label>Disciplina da pasta<select id="l-disc">${opcoes(discs, f.disc)}</select></label>
+      <label>Status desta GRD<select id="l-status">${opcoes(sts, f.status)}</select></label>
+      <label>Status atual<select id="l-atual">${opcoes(atuais, f.situacao)}</select></label>
+      <label class="chk"><input id="l-conf" type="checkbox"${marcado(f.conf)}>Incluir conflitantes</label>
+      <label class="chk" title="${esc(DICA_ULT_REV)}"><input id="l-ultrev" type="checkbox"${marcado(f.ultRev)}>Somente última revisão</label>
+      <label class="chk" title="${esc(DICA_ULT_ENVIO)}"><input id="l-ultenvio" type="checkbox"${marcado(f.ultEnvio)}>Último envio</label>
+      <span class="esp"></span>
+      <button class="btn" id="l-limpar">Limpar filtros</button>
+      <button class="btn primario" id="l-ir">${ico("search")}Pesquisar lote</button>
+    </div>
+    <textarea id="l-colado" class="lote-colado" rows="5" spellcheck="false"${L.colar ? "" : " hidden"}
+      placeholder="Cole aqui a lista, um item por linha (pode copiar direto do Excel). Para Taxonomia + REV, cole as duas colunas: taxonomia e REV.">${esc(L.colado)}</textarea>
+    <div class="mudo pequeno" id="l-previa"></div>
+    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span>
+      <select id="l-visao" class="lote-visao" title="O que mostrar na tabela">${opcoes(VISOES_LOTE, L.visao)}</select>
+      <div class="paginas" id="paginas"></div>
+      <button class="btn primario" id="l-exportar" hidden>${ico("export")}Exportar todas as abas</button></div>
+    <div class="tabela-caixa" id="caixa"></div>
+    <pre class="detalhe" id="detalhe"></pre></div>`;
+  ligarAbasConsulta();
+  const ler = () => {
+    L.coluna = $("l-col").value; L.primeira = Math.max(1, Math.min(1048576, Number($("l-prim").value) || 1)); L.modo = $("l-modo").value;
+    L.colRev = $("l-rev").value; L.colado = $("l-colado").value; if (!L.colar && L.arquivo) L.aba = $("l-aba").value;
+    Object.assign(f, { disc: $("l-disc").value, status: $("l-status").value, situacao: $("l-atual").value, conf: $("l-conf").checked, ultRev: $("l-ultrev").checked, ultEnvio: $("l-ultenvio").checked });
+  };
+  const contar = () => {
+    const R = L.resultado, ct = $("contagem"), exp = $("l-exportar"), mudou = R && L.assinatura !== assinaturaLote();
+    if (!R) ct.textContent = L.colar || L.arquivo ? "Escolha a coluna e o modo e clique em Pesquisar lote." : "Importe a lista em Excel (ou cole a lista) e pesquise o lote.";
+    else if (mudou) ct.textContent = "Filtros ou lista alterados: pesquise novamente antes de exportar.";
+    else {
+      const n = {};
+      R.achados.forEach((a) => (n[a.estado] = (n[a.estado] || 0) + 1));
+      ct.textContent = `${fmt(R.achados.length)} entradas  ·  ${fmt(R.registros.length)} ocorrências  ·  ${fmt(n["NÃO LOCALIZADO"] || 0)} não localizadas  ·  ${fmt(n["EXCLUÍDO PELOS FILTROS"] || 0)} filtradas  ·  ${fmt(n["INVÁLIDO"] || 0)} inválidas`;
+    }
+    exp.hidden = !podeExportar();
+    exp.disabled = !R || mudou;
+    exp.title = !R ? "Pesquise o lote primeiro" : mudou ? "Pesquise novamente: a exportação usa a pesquisa que está na tela" : "CONSOLIDADO, SITUAÇÃO ATUAL, NÃO LOCALIZADOS, RESUMO e ENTRADAS";
+  };
+  const mostrar = (pag = 0) => {
+    const R = L.resultado, v = (L.visao = $("l-visao").value);
+    contar();
+    if (v === "Ocorrências") tabela(CAB_CONSULTA, R ? R.registros : [], celulasConsulta, pag, mostrar, (r) => ($("detalhe").textContent = detalheRegistro(r)), MAIS_COMENTARIO);
+    else if (v === "Situação atual") tabela(CAB_SITUACAO, R ? R.atual : [], (s) => [[s.base], [s.rev], [s.tag], [s.grd], [s.status, 1], [s.fonte, 1], [String(s.n)]], pag, mostrar,
+      (s) => ($("detalhe").textContent = s ? `${s.base}  |  REV ${s.rev}  |  TAG ${s.tag || "—"}\nÚltima GRD: ${s.grd || "—"}  •  Status: ${s.status || "—"}  •  Fonte: ${s.fonte}  •  ${s.n} ocorrência(s) na base\nA situação atual considera a última GRD em toda a base, não só nos filtros.` : "Selecione uma taxonomia."));
+    else {
+      const lista = R ? R.achados.filter((a) => v === "Todas as entradas" || a.estado !== "ENCONTRADO") : [];
+      tabela(CAB_ENTRADAS, lista, (a) => [[String(a.linha)], [a.valor], [a.rev], [a.estado, 1], [String(a.noBanco)], [String(a.nosFiltros)], [a.repetida ? "SIM" : "NÃO"], [a.erro]], pag, mostrar,
+        (a) => ($("detalhe").textContent = a ? `Linha ${a.linha}: ${a.valor}${a.rev ? "  •  REV " + a.rev : ""}\n${a.estado}  •  ${a.noBanco} na base  •  ${a.nosFiltros} nos filtros${a.repetida ? "  •  entrada repetida" : ""}${a.erro ? "\n" + a.erro : ""}`
+          : "Selecione uma entrada. EXCLUÍDO PELOS FILTROS = existe na base, mas os filtros da pesquisa a deixaram de fora."));
+    }
+    contar();
+  };
+  const previa = async () => {
+    const el = $("l-previa");
+    try {
+      let linhas = null;
+      if (L.colar) linhas = L.colado.trim() ? lerTextoLote(L.colado) : null;
+      else if (L.arquivo) linhas = await L.arquivo.linhas(L.arquivo.abas.find((a) => a.nome === L.aba) || L.arquivo.abas[0]);
+      if (!linhas) { el.textContent = L.colar ? "" : "Selecione um arquivo .xlsx ou .xlsm (também aceita .csv)."; return; }
+      const prim = [...linhas.keys()].sort((a, b) => a - b).slice(0, 5), cols = Math.min(6, Math.max(0, ...prim.map((n) => linhas.get(n).length)));
+      const partes = [];
+      for (let j = 0; j < cols; j++) { const c = prim.map((n) => linhas.get(n)[j]).find((x) => x && x.v !== ""); partes.push(`${colunaExcel(j)}: ${String(c?.v ?? "").slice(0, 65)}`); }
+      el.textContent = `Prévia: ${partes.join("  |  ")}  •  ${fmt(linhas.size)} linha(s) com dados`;
+    } catch (e) { el.textContent = "Não foi possível ler a aba: " + (e?.message || e); }
+  };
+  const pesquisar = async () => {
+    ler();
+    try {
+      const c = numeroColuna(L.coluna), r = L.modo === "Taxonomia + REV" ? numeroColuna(L.colRev) : 0;
+      if (!c) throw new Error("Coluna dos itens inválida (use a letra da coluna, ex.: A).");
+      if (L.modo === "Taxonomia + REV" && !r) throw new Error("Informe a coluna REV.");
+      if (r && r === c) throw new Error("A coluna REV deve ser diferente da coluna de taxonomia.");
+      let linhas;
+      if (L.colar) {
+        if (!L.colado.trim()) throw new Error("Cole a lista (um item por linha).");
+        linhas = lerTextoLote(L.colado);
+      } else {
+        if (!L.arquivo) throw new Error("Importe a lista em Excel primeiro.");
+        carregando("Lendo a lista…");
+        await new Promise((ok) => setTimeout(ok, 30));
+        linhas = await L.arquivo.linhas(L.arquivo.abas.find((a) => a.nome === L.aba) || L.arquivo.abas[0]);
+      }
+      carregando("Pesquisando o lote…");
+      await new Promise((ok) => setTimeout(ok, 30));
+      L.resultado = executarLote(entradasLote(linhas, c, L.primeira, r), L.modo, { ...f });
+      L.assinatura = assinaturaLote();
+      aviso(`Consulta concluída: ${fmt(L.resultado.registros.length)} ocorrência(s), ${fmt(L.resultado.achados.length)} entrada(s).`);
+    } catch (e) {
+      aviso(e?.message || String(e), 6000);
+    } finally {
+      carregando("");
+    }
+    mostrar(0);
+  };
+  $("l-origem").onchange = () => {
+    ler(); L.colar = $("l-origem").value === "Colar lista";
+    if (L.colar && L.primeira === 2 && !L.colado.trim()) L.primeira = 1;
+    else if (!L.colar && L.primeira === 1) L.primeira = 2;
+    desenharLote();
+  };
+  $("l-importar").onclick = () => $("l-arquivo").click();
+  $("l-arquivo").onchange = async () => {
+    const arq = $("l-arquivo").files[0];
+    if (!arq) return;
+    ler();
+    carregando("Lendo a lista…");
+    try {
+      const buf = await arq.arrayBuffer();
+      if (/\.(xlsx|xlsm)$/i.test(arq.name)) {
+        const x = await lerExcelLote(buf);
+        L.arquivo = { nome: arq.name, ...x };
+        L.aba = (x.abas.find((a) => !a.oculta) || x.abas[0]).nome;
+      } else if (/\.(csv|txt)$/i.test(arq.name)) {
+        const aba = { nome: "texto", oculta: false, linhas: lerTextoLote(decodificarTexto(buf)) };
+        L.arquivo = { nome: arq.name, abas: [aba], linhas: async (a) => a.linhas };
+        L.aba = "texto";
+      } else throw new Error("use um arquivo .xlsx, .xlsm ou .csv (o .xls antigo precisa ser salvo de novo como .xlsx no Excel).");
+      L.resultado = null;
+    } catch (e) {
+      aviso("Não foi possível ler a lista: " + (e?.message || e), 7000);
+    } finally {
+      carregando("");
+    }
+    desenharLote();
+  };
+  $("l-aba").onchange = () => { ler(); previa(); contar(); };
+  $("l-modo").onchange = () => { ler(); $("l-rev").disabled = L.modo !== "Taxonomia + REV"; contar(); };
+  ["l-col", "l-prim", "l-rev"].forEach((id) => $(id).addEventListener("input", () => { ler(); contar(); }));
+  ["l-col", "l-rev"].forEach((id) => $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") pesquisar(); }));
+  let atraso;
+  $("l-colado").addEventListener("input", () => { ler(); contar(); clearTimeout(atraso); atraso = setTimeout(previa, 300); });
+  ["l-disc", "l-status", "l-atual", "l-conf"].forEach((id) => $(id).addEventListener("change", () => { ler(); contar(); }));
+  // Critérios alternativos, como na consulta individual: marcar um desmarca o outro.
+  $("l-ultrev").addEventListener("change", () => { if ($("l-ultrev").checked) $("l-ultenvio").checked = false; ler(); contar(); });
+  $("l-ultenvio").addEventListener("change", () => { if ($("l-ultenvio").checked) $("l-ultrev").checked = false; ler(); contar(); });
+  $("l-visao").onchange = () => mostrar(0);
+  $("l-ir").onclick = pesquisar;
+  $("l-limpar").onclick = () => {
+    L.filtros = { ...FILTROS_LOTE }; L.visao = VISOES_LOTE[0]; limparColunas(); desenharLote();
+    if (L.resultado) $("l-ir").click();
+  };
+  $("l-exportar").onclick = exportarLote;
+  previa();
+  mostrar(0);
+}
+async function exportarLote() {
+  const L = loteEstado, R = L.resultado;
+  if (!R || L.assinatura !== assinaturaLote()) return;
+  if (!podeExportar()) { aviso("Exportação não está habilitada no perfil Visualizador."); return; }
+  if (R.registros.some((r) => r.conflict) && !confirm("Exportar registros conflitantes identificados para auditoria?")) return;
+  carregando("Gerando o arquivo do Excel…");
+  await new Promise((ok) => setTimeout(ok, 30));
+  try {
+    const agora = new Date(), d = (n) => String(n).padStart(2, "0");
+    const arquivo = `Consulta_Lote_${agora.getFullYear()}${d(agora.getMonth() + 1)}${d(agora.getDate())}_${d(agora.getHours())}${d(agora.getMinutes())}${d(agora.getSeconds())}.xlsx`;
+    const entrada = (a) => [a.linha, a.valor, a.rev, a.estado, a.noBanco, a.nosFiltros, a.repetida ? "SIM" : "NÃO", a.erro];
+    const n = (s) => R.achados.filter((a) => a.estado === s).length, f = L.filtros;
+    const resumo = [
+      ["Arquivo importado", L.colar ? "Lista colada na tela" : L.arquivo?.nome ?? ""], ["Aba", L.colar ? "—" : L.aba], ["Coluna", L.coluna.trim().toUpperCase()],
+      ["Primeira linha", L.primeira], ["Coluna REV", R.modo === "Taxonomia + REV" ? L.colRev.trim().toUpperCase() : ""], ["Modo", R.modo],
+      ["Exportado em", `${d(agora.getDate())}/${d(agora.getMonth() + 1)}/${agora.getFullYear()} ${d(agora.getHours())}:${d(agora.getMinutes())}:${d(agora.getSeconds())}`],
+      ["Exportado por", sessao?.usuario ?? ""], ["Base publicada na nuvem em", pub?.criada_em ? quandoLocal(pub.criada_em) : "—"],
+      ["Entradas", R.achados.length], ["Repetidas", R.achados.filter((a) => a.repetida).length], ["Ocorrências exportadas", R.registros.length], ["Taxonomias + REV atuais", R.atual.length],
+      ...ESTADOS_LOTE.map((s) => [s, n(s)]),
+      ["Filtro: Disciplina da pasta", f.disc], ["Filtro: Status desta GRD", f.status], ["Filtro: Status atual", f.situacao],
+      ["Filtro: Incluir conflitantes", f.conf ? "Sim" : "Não"], ["Filtro: Somente última revisão", f.ultRev ? "Sim" : "Não"], ["Filtro: Último envio", f.ultEnvio ? "Sim" : "Não"],
+      ["Nota", "Situação atual considera a última GRD de cada taxonomia + REV em todo o banco, não apenas nos filtros. Conflitos incluídos são dados de auditoria."],
+      ["Consulta SIGEM", base?.consulta?.sigem_note ?? ""], ...(base?.consulta?.extra_notes || []).map((t) => ["Fonte complementar", t]),
+    ];
+    const abas = [
+      ["CONSOLIDADO", CAB_LOTE_EXCEL, R.registros.map(valoresLoteExcel)],
+      ["SITUAÇÃO ATUAL", CAB_SITUACAO, R.atual.map((s) => [s.base, s.rev, s.tag, s.grd, s.status, s.fonte, s.n])],
+      ["NÃO LOCALIZADOS", CAB_ENTRADAS, R.achados.filter((a) => a.estado !== "ENCONTRADO").map(entrada)],
+      ["RESUMO", ["Indicador", "Valor"], resumo],
+      ["ENTRADAS", CAB_ENTRADAS, R.achados.map(entrada)],
+    ].map(([nome, cab, matriz], i) => ({
+      nome, xml: planilhaXml(cab, matriz, { larguras: nome === "RESUMO" ? [42, 110] : largurasExcel(cab, matriz), filtro: nome !== "RESUMO", congelar: true, selecionada: i === 0 }),
+      filtro: nome !== "RESUMO" ? `$A$1:$${colunaExcel(cab.length - 1)}$${matriz.length + 1}` : null,
+    }));
+    baixarArquivo(await montarXlsx(abas), arquivo);
+    aviso(`Exportado: ${arquivo} • cinco abas de resultados e auditoria`);
+  } catch (e) {
+    aviso("Não foi possível gerar o Excel: " + (e?.message || e));
+  } finally {
+    carregando("");
+  }
 }
 
 const CATEGORIAS = ["Reprovação atual", "Em análise atual", "Status atual a revisar", "Divergência de disciplina", "Disciplina não identificada",
@@ -2287,6 +2702,22 @@ async function abrirConferencia(caminho) {
 // O notebook envia o que ele detecta (publicação, rede das planilhas, automações, pedidos com falha);
 // "notebook sem sinal" é calculado aqui, porque um notebook desligado não consegue avisar.
 let alertasAtuais = [], alertasEm = "", alertasChecados = 0, alertasConhecidos = null;
+// "Marcar como lido": guardado neste aparelho, por usuário. A chave é o título + o texto do alerta, então
+// ele volta como novo se a situação mudar, ou se for resolvido e acontecer de novo (a marca é apagada).
+const chaveLidos = () => "grd-web-alertas-lidos:" + (sessao?.usuario || "");
+const chaveAlerta = (a) => `${a.titulo}\u0001${a.detalhe || ""}`;
+function alertasLidos() {
+  try { const x = JSON.parse(localStorage.getItem(chaveLidos()) || "{}"); return x && typeof x === "object" && !Array.isArray(x) ? x : {}; } catch { return {}; }
+}
+function gravarLidos(x) { try { localStorage.setItem(chaveLidos(), JSON.stringify(x)); } catch { /* aparelho sem armazenamento: o alerta só fica aberto */ } }
+const alertaLido = (a, lidos = alertasLidos()) => Object.prototype.hasOwnProperty.call(lidos, chaveAlerta(a));
+const alertasNaoLidos = () => { const l = alertasLidos(); return alertasAtuais.filter((a) => !alertaLido(a, l)); };
+function marcarAlertas(lista, lido) {
+  const l = alertasLidos();
+  for (const a of lista) { if (lido) l[chaveAlerta(a)] = new Date().toISOString(); else delete l[chaveAlerta(a)]; }
+  gravarLidos(l);
+  desenharSino();
+}
 async function verificarAlertas(forcar = false) {
   if (!sessao || !souAdmin() || $("tela-app").hidden) return;
   if (!forcar && (document.hidden || Date.now() - alertasChecados < 60000)) return;
@@ -2299,9 +2730,11 @@ async function verificarAlertas(forcar = false) {
     desde: notebook ? quandoLocal(notebook.visto_em) : "" });
   lista.push(...(esp?.lista || []));
   alertasAtuais = lista; alertasEm = esp?._em || "";
-  // Avisa só o que é novo desde a última conferência (não repete a cada 2 minutos).
+  const lidos = alertasLidos(), atuais = new Set(lista.map(chaveAlerta));
+  if (Object.keys(lidos).some((k) => !atuais.has(k))) gravarLidos(Object.fromEntries(Object.entries(lidos).filter(([k]) => atuais.has(k))));
+  // Avisa só o que é novo desde a última conferência (não repete a cada 2 minutos) e não foi marcado como lido.
   const chaves = new Set(lista.map((a) => a.titulo));
-  if (alertasConhecidos) lista.filter((a) => !alertasConhecidos.has(a.titulo)).forEach((a) => aviso(`${a.nivel === "erro" ? "✖" : "⚠"} Alerta: ${a.titulo}. Veja em Configurações › Alertas.`));
+  if (alertasConhecidos) lista.filter((a) => !alertasConhecidos.has(a.titulo) && !alertaLido(a, lidos)).forEach((a) => aviso(`${a.nivel === "erro" ? "✖" : "⚠"} Alerta: ${a.titulo}. Veja em Configurações › Alertas.`));
   alertasConhecidos = chaves;
   desenharSino();
 }
@@ -2309,10 +2742,10 @@ function desenharSino() {
   const b = $("btn-alertas");
   if (!b) return;
   b.hidden = !souAdmin();
-  const n = alertasAtuais.length, erro = alertasAtuais.some((a) => a.nivel === "erro");
+  const novos = alertasNaoLidos(), n = novos.length, lidos = alertasAtuais.length - n, erro = novos.some((a) => a.nivel === "erro");
   b.classList.toggle("tem", n > 0); b.classList.toggle("erro", erro);
   b.innerHTML = ico("sino") + (n ? `<span class="alerta-num">${n}</span>` : "");   // sino: o triângulo é o ícone de Pendências
-  b.title = n ? `${n} alerta(s): ${alertasAtuais.map((a) => a.titulo).join(" • ")}` : "Sem alertas no sistema";
+  b.title = (n ? `${n} alerta(s): ${novos.map((a) => a.titulo).join(" • ")}` : "Sem alertas novos") + (lidos ? ` • ${lidos} marcado(s) como lido` : "");
 }
 let alertasIniciados = false;
 function iniciarAlertas() {
@@ -3933,11 +4366,23 @@ function desenharConfiguracoes(destino = {}) {
       await verificarAlertas(true);
       if (!corpo.isConnected) return;
       const cor = { erro: COR.red, atencao: COR.gold };
-      corpo.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><div class="linha"><h3 class="sec">Alertas do sistema</h3><span class="esp"></span>${seloNotebook()}<button class="btn" id="al-verificar">${ico("refresh")}Verificar agora</button></div>
-        <div class="mudo">Problemas que impedem a base de ficar atualizada ou as ações de rodar. O sino no topo mostra quantos há; ele confere sozinho a cada 2 minutos enquanto o app está aberto.${alertasEm ? ` Situação enviada pelo notebook ${quandoLocal(alertasEm)}.` : ""}</div>
-        ${alertasAtuais.length ? alertasAtuais.map((a) => `<div class="alerta-item ${a.nivel}" style="--c:${cor[a.nivel] || COR.gold}"><b>${a.nivel === "erro" ? "✖" : "⚠"} ${esc(a.titulo)}</b>${a.desde ? `<span class="mudo"> • desde ${esc(a.desde)}</span>` : ""}<div>${esc(a.detalhe)}</div></div>`).join("")
-          : `<div class="alerta-item ok" style="--c:${COR.green}"><b>✓ Nenhum alerta</b><div>Notebook com sinal; publicação automática, rede das planilhas, automações e pedidos sem problemas; nenhuma GRD fora da consolidação por conflito ou planilha ausente.</div></div>`}</div>`;
+      const desenharLista = () => {
+        const lidos = alertasLidos(), novos = alertasAtuais.filter((a) => !alertaLido(a, lidos)), vistos = alertasAtuais.filter((a) => alertaLido(a, lidos));
+        const item = (a, lido) => `<div class="alerta-item ${a.nivel}${lido ? " lido" : ""}" style="--c:${cor[a.nivel] || COR.gold}"><div class="alerta-topo"><b>${a.nivel === "erro" ? "✖" : "⚠"} ${esc(a.titulo)}</b>`
+          + `${a.desde ? `<span class="mudo"> • desde ${esc(a.desde)}</span>` : ""}${lido ? `<span class="mudo"> • lido em ${quandoLocal(lidos[chaveAlerta(a)])}</span>` : ""}<span class="esp"></span>`
+          + `<button class="btn mini" data-al="${alertasAtuais.indexOf(a)}" data-lido="${lido ? 0 : 1}">${lido ? "Marcar como não lido" : "✓ Marcar como lido"}</button></div><div>${esc(a.detalhe)}</div></div>`;
+        $("al-lista").innerHTML = (novos.length ? novos.map((a) => item(a, false)).join("")
+          : `<div class="alerta-item ok" style="--c:${COR.green}"><b>✓ ${vistos.length ? "Nenhum alerta novo" : "Nenhum alerta"}</b><div>${vistos.length ? "Os alertas que continuam ativos foram marcados como lidos (abaixo). Se a situação mudar, ou se resolver e voltar a acontecer, o alerta volta aqui como novo." : "Notebook com sinal; publicação automática, rede das planilhas, automações e pedidos sem problemas; nenhuma GRD fora da consolidação por conflito ou planilha ausente."}</div></div>`)
+          + (vistos.length ? `<details class="alertas-lidos"><summary>Lidos que continuam ativos (${vistos.length})</summary>${vistos.map((a) => item(a, true)).join("")}</details>` : "");
+        $("al-todos").hidden = novos.length < 2;
+        $("al-lista").querySelectorAll("[data-al]").forEach((b) => (b.onclick = () => { marcarAlertas([alertasAtuais[Number(b.dataset.al)]], b.dataset.lido === "1"); desenharLista(); }));
+      };
+      corpo.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:8px"><div class="linha"><h3 class="sec">Alertas do sistema</h3><span class="esp"></span>${seloNotebook()}<button class="btn" id="al-todos" hidden>✓ Marcar todos como lidos</button><button class="btn" id="al-verificar">${ico("refresh")}Verificar agora</button></div>
+        <div class="mudo">Problemas que impedem a base de ficar atualizada ou as ações de rodar. O sino no topo mostra quantos há sem ler; ele confere sozinho a cada 2 minutos enquanto o app está aberto. "Marcar como lido" vale para este aparelho e tira o alerta do sino até a situação mudar.${alertasEm ? ` Situação enviada pelo notebook ${quandoLocal(alertasEm)}.` : ""}</div>
+        <div id="al-lista" class="alertas-lista"></div></div>`;
       $("al-verificar").onclick = () => telas["Alertas"]();
+      $("al-todos").onclick = () => { marcarAlertas(alertasNaoLidos(), true); desenharLista(); };
+      desenharLista();
     },
     "Usuários": async () => {
       corpo.innerHTML = esperando("Carregando usuários…");
