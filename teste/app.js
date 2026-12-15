@@ -2123,30 +2123,49 @@ const CATEGORIAS = ["Reprovação atual", "Recusa no SIGEM", "Em análise atual"
 // Pendência operacional = o que AINDA está reprovado (última GRD do documento, entre todas as revisões)
 // ou recusado no SIGEM. Em análise e status a revisar continuam consultáveis nas próprias categorias.
 const OPERACIONAIS = ["Reprovação atual", "Recusa no SIGEM"];
-// Mesmo documento digitado com pontuação diferente em GRDs diferentes (ex.: 700-CHZ-213_SE-1200 e
-// 700-CHZ-213-SE-1200): compara só letras e números da taxonomia sem revisão.
-const nucleoDoc = (t) => String(t ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+// Mesmo documento = disciplina + CÓDIGO DO RELATÓRIO + TAG (Tabela de Codificação dos Relatórios,
+// ET-5290.00-22000-912-1LV-001): taxonomia C1N_RNEST_U12_<WBS>_<DISC>_<CÓDIGO>_<TAG>. Ignora a WBS e a
+// pontuação, que às vezes são digitadas diferente (".3.1.1.1", "CN1", "213_SE" x "213-SE").
+const soLetrasNumeros = (t) => String(t ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+function chaveDocumento(t) {
+  const s = String(t ?? "").toUpperCase().split("_").map((x) => x.trim());
+  for (let i = 3; i + 2 < s.length; i++)
+    if (/^[A-Z]{3}$/.test(s[i])) return `${s[i]}|${soLetrasNumeros(s[i + 1])}|${soLetrasNumeros(s.slice(i + 2).join("_"))}`;
+  return "?" + soLetrasNumeros(t);
+}
+// Ordem das revisões (conferida na base): 0 → A → B → C → D. Sufixos como "_CORRIGIDOS" não mudam o nível.
+function nivelRev(v) {
+  const s = String(v ?? "").trim().toUpperCase().replace(/[_\s-]*COR+IGIDOS?$/, "");
+  if (/^\d+$/.test(s)) return Number(s);
+  if (/^[A-Z]{1,2}$/.test(s)) return 1000 + (s.length - 1) * 26 + s.charCodeAt(s.length - 1) - 64;
+  return null;
+}
 const pendCache = new WeakMap();
 function pendenciasSite() {
   if (pendCache.has(base)) return pendCache.get(base);
-  // Última GRD (numérica) de cada documento pelo núcleo, com as grafias e o status nela.
-  const ult = new Map();
+  // Ocorrências APROVADAS de cada documento (pela chave do código do relatório).
+  const aprovadas = new Map();
   for (const r of base.consulta.records) {
-    if (r.conflict) continue;
+    if (r.conflict || r.per_grd !== "APROVADO") continue;
     const g = chaveGrd(r.raw[2]);
     if (!/^\d+$/.test(g)) continue;
-    const k = nucleoDoc(baseDe(r)), n = Number(g), u = ult.get(k);
-    if (!u || n > u.grd) ult.set(k, { grd: n, status: new Set([r.per_grd]), tax: new Set([r.raw[0]]), rev: new Set([String(r.raw[1] ?? "")]) });
-    else if (n === u.grd) { u.status.add(r.per_grd); u.tax.add(r.raw[0]); u.rev.add(String(r.raw[1] ?? "")); }
+    const k = chaveDocumento(baseDe(r));
+    if (!aprovadas.has(k)) aprovadas.set(k, []);
+    aprovadas.get(k).push({ grd: Number(g), rev: String(r.raw[1] ?? ""), nivel: nivelRev(r.raw[1]), tax: r.raw[0] });
   }
   const retiradas = [], lista = [];
   for (const p of base.pending) {
     if (p.category === "Reprovação atual") {
-      const chave = Array.isArray(p.identity) && p.identity[0] ? p.identity[0] : p.tax;
-      const u = ult.get(nucleoDoc(chave));
+      const ident = Array.isArray(p.identity) ? p.identity : [];
       const grdP = Math.max(...String(p.grd).split(",").map((g) => Number(chaveGrd(g))).filter(Number.isFinite));
-      if (u && u.grd > grdP && u.status.size === 1 && u.status.has("APROVADO")) {
-        retiradas.push({ ...p, aprovadoEm: `GRD ${padGrd(u.grd)} • REV ${[...u.rev].join(", ")} • ${[...u.tax].join(" | ")}` });
+      const nivelP = nivelRev(ident[1] ?? "");
+      // Fora da lista quando o mesmo documento foi aprovado numa GRD posterior OU numa revisão superior.
+      const ok = (aprovadas.get(chaveDocumento(ident[0] || p.tax)) || [])
+        .filter((a) => a.grd > grdP || (a.nivel !== null && nivelP !== null && a.nivel > nivelP))
+        .sort((a, b) => b.grd - a.grd)[0];
+      if (ok) {
+        const motivo = ok.grd > grdP ? "aprovado numa GRD posterior" : "aprovado em revisão superior";
+        retiradas.push({ ...p, aprovadoEm: `${motivo}: GRD ${padGrd(ok.grd)} • REV ${ok.rev || "—"} • ${ok.tax}` });
         continue;
       }
     }
@@ -2184,13 +2203,13 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
     const lista = todas.filter((p) => (c === "Todas" || (c === "Operacionais" && OPERACIONAIS.includes(p.category)) || c === p.category) && passa(p));
     const ret = ["Todas", "Operacionais", "Reprovação atual"].includes(c) ? retiradas.filter(passa) : [];
     $("contagem").innerHTML = `${fmt(lista.length)} ${c === "Operacionais" ? "pendência(s): reprovadas na última GRD ou recusadas no SIGEM" : "alerta(s) no filtro"}`
-      + (ret.length ? ` • <a href="#" id="p-retiradas">${fmt(ret.length)} reprovação(ões) fora da lista: aprovadas depois com outra grafia</a>` : "");
+      + (ret.length ? ` • <a href="#" id="p-retiradas">${fmt(ret.length)} reprovação(ões) fora da lista: documento já aprovado</a>` : "");
     const verRet = $("p-retiradas");
     if (verRet) verRet.onclick = (e) => {
       e.preventDefault();
-      $("detalhe").textContent = "Reprovadas numa GRD e APROVADAS numa GRD posterior, com a taxonomia digitada com pontuação diferente "
-        + "(o sistema do notebook trata como documentos diferentes; aqui contam como o mesmo):\n\n"
-        + ret.map((p) => `${p.tax} | REV ${Array.isArray(p.identity) ? p.identity[1] ?? "—" : "—"} | reprovado na GRD ${p.grd}\n   → aprovado em ${p.aprovadoEm}`).join("\n");
+      $("detalhe").textContent = "Reprovações fora da lista porque o MESMO documento (disciplina + código do relatório + TAG) "
+        + "foi aprovado numa GRD posterior ou numa revisão superior (0 → A → B → C), mesmo com a taxonomia digitada diferente:\n\n"
+        + ret.map((p) => `${p.tax} | REV ${Array.isArray(p.identity) ? p.identity[1] ?? "—" : "—"} | reprovado na GRD ${p.grd}\n   → ${p.aprovadoEm}`).join("\n");
       $("detalhe").scrollIntoView({ behavior: "smooth", block: "nearest" });
     };
     tabela(["Categoria", "Disciplina", "GRD", "TAG", "Status", "Taxonomia completa", "Comentário"], lista,
