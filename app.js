@@ -239,6 +239,7 @@ const ICONES = {
   check: '<circle cx="12" cy="12" r="9"/><path d="M7 12l3 3 7-7"/>',
   cross: '<circle cx="12" cy="12" r="9"/><path d="M8 8l8 8M16 8l-8 8"/>',
   plus: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M7.5 12h9"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
   database: '<ellipse cx="12" cy="6" rx="9" ry="3"/><path d="M3 6v12M21 6v12"/><path d="M3 15c0 1.7 4 3 9 3s9-1.3 9-3"/><path d="M3 18c0 1.7 4 3 9 3s9-1.3 9-3"/>',
   files: '<rect x="7" y="3" width="13" height="18" rx="1"/><path d="M4 6v12"/><path d="M10 9h7M10 13h7"/>',
   layers: '<path d="M2 8l10-5 10 5-10 5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17l9 5 9-5"/>',
@@ -1314,6 +1315,32 @@ function compararOrdem(a, b, desc = false) {
 const ordenarValores = (vs) => vs.map((v) => [v, chaveOrdem(v)]).sort((a, b) => compararOrdem(a[1], b[1])).map((x) => x[0]);
 
 // mais (opcional): colunas que só vão no arquivo exportado, depois das da tela — { cab: [...], valores: (linha) => [...] }.
+// Copiar taxonomia: a da linha selecionada, ou todas as linhas visíveis (filtros da barra e das colunas),
+// uma por linha, sem repetir — para colar no Excel, no SIGEM ou na Consulta em lote.
+// Vale para toda tabela com coluna "Taxonomia…" e para todos os perfis (copiar não é exportar).
+const botoesCopiar = `<button class="btn" id="copiar-tax" hidden disabled title="Selecione uma linha da tabela">${ico("copy")}Copiar taxonomia</button>`
+  + `<button class="btn" id="copiar-lista" hidden title="Copia as taxonomias de todas as linhas do filtro (inclusive dos filtros de coluna), uma por linha, sem repetir">Copiar taxonomias do filtro</button>`;
+function ligarCopiar(cab, celulas, vis) {
+  const um = $("copiar-tax"), todos = $("copiar-lista");
+  if (!um || !todos) return () => {};
+  const col = cab.findIndex((h) => /^taxonomia/i.test(h));
+  const proprio = !!$("c-copiar");   // a Central de consulta já tem o seu botão
+  um.hidden = col < 0 || proprio; todos.hidden = col < 0;
+  if (col < 0) return () => {};
+  const taxDe = (x) => String(celulas(x)[col]?.[0] ?? "").trim();
+  todos.disabled = !vis.length;
+  todos.onclick = () => {
+    const tx = [...new Set(vis.map(taxDe).filter(Boolean))];
+    if (!tx.length) { aviso("Nenhuma taxonomia no filtro."); return; }
+    copiar(tx.join("\r\n"), `${fmt(tx.length)} taxonomia(s) copiada(s), uma por linha. Cole no Excel ou na Consulta em lote.`);
+  };
+  return (x) => {
+    const t = x ? taxDe(x) : "";
+    um.disabled = !t;
+    um.title = t ? "Copia: " + t : "Selecione uma linha da tabela";
+    um.onclick = () => t && copiar(t, "Taxonomia copiada: " + t);
+  };
+}
 function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null) {
   fecharFiltroColuna();
   const est = colunasDe(cab);
@@ -1332,6 +1359,7 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
     }
     vis = idx.map((i) => linhas[i]);
   }
+  const selCopiar = ligarCopiar(cab, celulas, vis);
   const total = Math.max(1, Math.ceil(vis.length / POR_PAGINA));
   const p = Math.min(pagina, total - 1);
   const fatia = vis.slice(p * POR_PAGINA, (p + 1) * POR_PAGINA);
@@ -1357,6 +1385,7 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
   caixa.querySelectorAll("tbody tr").forEach((tr) => (tr.onclick = () => {
     caixa.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel"));
     tr.classList.add("sel");
+    selCopiar(fatia[Number(tr.dataset.i)]);
     aoSelecionar(fatia[Number(tr.dataset.i)]);
   }));
   $("paginas").innerHTML = total > 1 ? `<button class="btn" ${p === 0 ? "disabled" : ""} data-p="${p - 1}">Anterior</button><span class="mudo">Página ${p + 1} de ${total}</span><button class="btn" ${p >= total - 1 ? "disabled" : ""} data-p="${p + 1}">Próxima</button>` : "";
@@ -1369,6 +1398,7 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
     exp.onclick = () => exportarExcel(exp.dataset.nome || "GRD", mais ? [...cab, ...mais.cab] : cab, vis,
       mais ? (x) => [...celulas(x).map((c) => c[0]), ...mais.valores(x)] : (x) => celulas(x).map((c) => c[0]), descreverFiltros(cab, est));
   }
+  selCopiar(null);
   aoSelecionar(null);
 }
 // Aba FILTROS do "Exportar filtro": resumo da tela, filtros da barra, filtros de coluna e ordenação.
@@ -1486,8 +1516,9 @@ function abrirFiltroColuna(botao, col, cab, est, textosDe, aoMudar) {
 // negrito, primeira linha congelada, filtro no cabeçalho, colunas na largura do conteúdo e a aba FILTROS
 // com a origem dos dados. Texto continua texto (a GRD 00012 não vira 12), datas viram datas do Excel e
 // números, números. O arquivo é montado no próprio navegador, sem biblioteca externa.
-// Como no app, o perfil Visualizador não exporta.
-const podeExportar = () => !!sessao && sessao.papel !== "Visualizador";
+// "Exportar filtro" liberado para todos os perfis, inclusive Visualizador (decisão do usuário, 16/12/2026).
+// O app instalado continua sem exportação para o Visualizador. A área Exportações segue as permissões de área.
+const podeExportar = () => !!sessao;
 const NS_PLANILHA = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const NS_RELACAO = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const NS_PACOTE = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -1729,7 +1760,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
       <button class="btn" id="c-limpar">Limpar filtros</button>
       <button class="btn primario" id="c-ir">${ico("search")}Pesquisar</button>
     </div>
-    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botaoExportar("Consulta")}</div>
+    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botoesCopiar}${botaoExportar("Consulta")}</div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre>
     <div class="linha acoes-registro">
@@ -2023,7 +2054,7 @@ function desenharLote() {
     <div class="mudo pequeno" id="l-previa"></div>
     <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span>
       <select id="l-visao" class="lote-visao" title="O que mostrar na tabela">${opcoes(VISOES_LOTE, L.visao)}</select>
-      <div class="paginas" id="paginas"></div>
+      <div class="paginas" id="paginas"></div>${botoesCopiar}
       <button class="btn primario" id="l-exportar" hidden>${ico("export")}Exportar todas as abas</button></div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre></div>`;
@@ -2317,7 +2348,7 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
     </div>
     <div class="linha pend-ajustes" id="p-ajustes"></div>
     <div class="superficie pend-painel" id="p-painel" hidden></div>
-    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botaoExportar("Pendencias")}</div>
+    <div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botoesCopiar}${botaoExportar("Pendencias")}</div>
     <div class="tabela-caixa" id="caixa"></div>
     <pre class="detalhe" id="detalhe"></pre></div>`;
   const pode = PODE_AJUSTAR_PEND();
@@ -2451,7 +2482,7 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
 
 // ---------------- Demais áreas (somente leitura, com os dados publicados) ----------------
 const discOpcoes = ["Todas", "ELÉTRICA", "INSTRUMENTAÇÃO"];
-const contagemLinha = (nomeExp) => `<div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${nomeExp ? botaoExportar(nomeExp) : ""}</div>`;
+const contagemLinha = (nomeExp) => `<div class="linha" data-tour="contagem"><span class="mudo" id="contagem"></span><span class="esp"></span><div class="paginas" id="paginas"></div>${botoesCopiar}${nomeExp ? botaoExportar(nomeExp) : ""}</div>`;
 const corpoTabela = `<div class="tabela-caixa" id="caixa"></div><pre class="detalhe" id="detalhe"></pre>`;
 const abas = (lista, atualAba) => `<div class="abas">${lista.map((a) => `<button class="aba-btn${a === atualAba ? " on" : ""}" data-aba="${esc(a)}">${esc(a)}</button>`).join("")}</div>`;
 function comAtraso(el, fn) { let t; el.addEventListener("input", () => { clearTimeout(t); t = setTimeout(fn, 250); }); }
