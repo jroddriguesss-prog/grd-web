@@ -1516,8 +1516,9 @@ function abrirFiltroColuna(botao, col, cab, est, textosDe, aoMudar) {
 // negrito, primeira linha congelada, filtro no cabeçalho, colunas na largura do conteúdo e a aba FILTROS
 // com a origem dos dados. Texto continua texto (a GRD 00012 não vira 12), datas viram datas do Excel e
 // números, números. O arquivo é montado no próprio navegador, sem biblioteca externa.
-// Como no app, o perfil Visualizador não exporta.
-const podeExportar = () => !!sessao && sessao.papel !== "Visualizador";
+// "Exportar filtro" liberado para todos os perfis, inclusive Visualizador (decisão do usuário, 16/12/2026).
+// O app instalado continua sem exportação para o Visualizador. A área Exportações segue as permissões de área.
+const podeExportar = () => !!sessao;
 const NS_PLANILHA = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const NS_RELACAO = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const NS_PACOTE = "http://schemas.openxmlformats.org/package/2006/relationships";
