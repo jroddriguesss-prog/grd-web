@@ -67,9 +67,10 @@ export function preparar(base, ext = {}) {
     m, records: m.consulta.records, totals: t, exact, last, publication_pending: pubPending,
     send_safe: !!(m.sigem_available && !pubPending && !["errors", "missing", "scan_alerts"].some((k) => t[k])),
     extra_notes: m.consulta.extra_notes || [], audit: ext.audit ?? undefined, history: ext.history || null, work: ext.work || null, user: ext.user || "",
-    _cur: null, get current() { return this._cur || (this._cur = currentDocuments(this.records)); },
+    get current() { let c = CUR.get(this.records); if (!c) CUR.set(this.records, (c = currentDocuments(this.records))); return c; },
   };
 }
+const CUR = new WeakMap();   // situação atual por base carregada: calculada uma vez, não a cada pergunta
 
 // ---------------- Request / Answer ----------------
 const Req = (topic, discipline = "", state = "", key = "", term = "") => ({ topic, discipline, state, key, term });
@@ -94,10 +95,12 @@ export function parse(question, previous) {
       if (!(first instanceof Recusa)) throw first;
       const c = canonical(question, previous);
       if (!c) throw first;
+      if (typeof c === "object") return c;
       try { return legacy(fold(c), previous); } catch { throw first; }
     }
   }
   const c = canonical(question, previous);
+  if (c && typeof c === "object") return c;   // consultas novas (NF, não aprovados, GRD filtrada) já vêm prontas
   if (c) { try { return legacy(fold(c), previous); } catch (e) { if (!(e instanceof Recusa)) throw e; } }
   return legacy(s, previous);
 }
@@ -222,7 +225,7 @@ function legacy(s, previous) {
     if (ele && ins && states.length) return Req("comparison", "", states[0]);
     return Req("documents", ele && ins ? "" : disc, states[0] || "");
   }
-  throw new Recusa("Pergunta não reconhecida. Escolha uma sugestão ou informe TAG, taxonomia, GRD, disciplina ou situação.");
+  throw new Recusa("Não entendi essa pergunta. Tente com outras palavras, digite uma TAG, GRD ou NF, ou escolha uma sugestão abaixo.");
 }
 
 // ---------------- linguagem natural (assistente_nlu) ----------------
@@ -242,8 +245,10 @@ const PHRASES = [
   ["minhas (?:tarefas|atividades|pendencias de planejamento)|o que (?:eu )?tenho (?:para|pra) fazer|meu planejamento", "topic", "my_work"],
   ["carga (?:da equipe|de trabalho)|atividades por responsavel|tarefas da equipe|equipe", "topic", "team_work"],
   ["achados(?: da auditoria)?|auditoria|inconsistencias", "topic", "audit"],
-  ["(?:qual (?:e |foi )?)?(?:a |o numero da )?ultima grd emitida|ultimas grds|grds emitidas|quantidade de grds", "topic", "grds"],
-  ["(?:na |pela |da |segundo a |conforme a )?ultima grd", "noop", null],
+  ["(?:na|pela|da|segundo a|conforme a) ultima grd", "noop", null],
+  ["(?:qual (?:e |foi |eh )?)?(?:a |o numero da )?ultima grd(?: emitida)?|ultimas grds|grds emitidas|quantidade de grds", "topic", "grds"],
+  ["nao (?:foram |estao |esta |foi )?aprovad[oa]s?|ainda nao (?:foram |estao )?aprovad[oa]s?|falta(?:m)? (?:ser )?aprovad[oa]s?|falta(?:m)? aprovar|(?:sem|pendentes? de|aguardando) aprovacao|a aprovar", "state", "NÃO APROVADO"],
+  ["notas? fisca(?:l|is)|\\bnfs?\\b|\\bnfe\\b", "topic", "nf_list"],
   ["aguardando (?:o )?envio|falta(?:m)? (?:ser )?enviad[oa]s?|falta(?:m)? enviar|(?:para|pra|a) (?:ser )?enviad[oa]s?|(?:para|pra|a) enviar|pendentes? de envio|nao (?:foram )?enviad[oa]s?|ainda nao (?:foram )?(?:enviad|postad)\\w*|prontos? (?:para|pra) (?:envio|enviar)|na fila de envio", "sigem_state", WAIT],
   ["(?:ja )?(?:foram )?postad[oa]s?|ja (?:foram )?enviad[oa]s?|enviad[oa]s? (?:ao|para o|pro|no) sigem", "sigem_state", SENT],
   ["recusad[oa]s?|recusas?", "sigem_state", REFUSED],
@@ -252,12 +257,14 @@ const PHRASES = [
   ["a revisar|para revisar|\\brevisar\\b", "state", "REVISAR"],
   ["reprovad[oa]s?|rejeitad[oa]s?|reprovacoes", "state", "REPROVADO"],
   ["aprovad[oa]s?", "state", "APROVADO"],
+  ["(?:ultima |atual )?rev(?:isao|isoes)?(?: atual)?", "topic", "revinfo"],
+  ["comentarios?|observac(?:ao|oes)|motivos?", "topic", "rejections"],
   ["\\bsgp\\b", "topic", "sgp"],
   ["\\bsigem\\b", "topic", "sigem"],
   ["\\bcompar\\w*|\\bversus\\b|\\bvs\\b|entre (?:as )?(?:duas )?disciplinas|por disciplina|cada disciplina|ambas(?: as disciplinas)?|as duas disciplinas", "topic", "comparison"],
   ["\\bgrds\\b|\\bgrd\\b", "topic", "grds"],
   ["\\bpendencias?\\b|\\bpendentes?\\b", "topic", "pending"],
-  ["taxa de aprovacao|percentual(?: de aprovac\\w*)?|indice de aprovac\\w*|aprovacao|resumo(?: geral)?|situacao(?: geral| atual)?|status(?: geral| atual)?|panorama|visao geral|como (?:esta|estao|anda|andam|vai|vao)|andamento|indicadores|numeros", "topic", "summary"],
+  ["taxa de aprovacao|percentual(?: de aprovac\\w*)?|porcentagem(?: de aprovac\\w*)?|por ?cento(?: de aprovac\\w*)?|indice de aprovac\\w*|aprovacao|resumo(?: geral)?|situacao(?: geral| atual)?|status(?: geral| atual)?|panorama|visao geral|como (?:esta|estao|anda|andam|vai|vao)|andamento|indicadores|numeros", "topic", "summary"],
   ["\\bconsultar\\b|\\bconsulta\\b|\\bpesquisar\\b|\\bbuscar\\b|\\blocalizar\\b", "topic", "lookup"],
   ["eletric[ao]s?|\\bele\\b|\\belet\\b", "disc", ELE],
   ["instrumentac\\w*|instrumentos?|\\binst\\b|\\bins\\b", "disc", INS],
@@ -278,23 +285,35 @@ const FILLER = new Set(`o a os as um uma uns umas de da do das dos em na no nas 
  quantos quantas quanto quanta quantidade total numero contagem qtd relacao
  documento documentos taxonomia taxonomias itens item registros relatorios relatorio
  disciplina disciplinas emitidas emitidos emitida emitido sendo ser estado
- como principais maiores mais detalhado detalhada listagem`.split(/\s+/).filter(Boolean));
+ como principais maiores mais detalhado detalhada listagem
+ hoje todo toda ao pessoal galera gente cara ai la entao hein ne favor rapidinho mano ei oi ola volt tipo so apenas somente
+ tambem pls exatamente certinho temos teve tiveram ficou ficaram fica ficam tags linha linhas tabela favorzinho atuais
+ dela dele deles delas desse dessa disso nele nela cade doc docs certo`.split(/\s+/).filter(Boolean));
 const VOCAB = new Set([...FILLER, ...`reprovados reprovadas reprovado reprovada aprovados aprovadas aprovado aprovada rejeitados rejeitadas analise revisar
  eletrica eletrico instrumentacao instrumentos pendencias pendentes pendencia ranking principais comentarios motivos causas reprovacao
  reprovacoes diagnostico saude integridade confiabilidade confiavel painel executivo prioridades prioridade fila tratamento mapa
  documental cruzamento dossie historico rastreabilidade evolucao tendencia progresso minhas tarefas atividades equipe carga
  auditoria achados inconsistencias sgp sigem comparar comparacao comparativo resumo situacao status panorama indicadores
  aprovacao percentual aguardando envio enviados enviadas postados postadas recusados recusadas semana trimestre ultimos
- ultimas dias criticos criticas`.split(/\s+/).filter(Boolean)]);
-const STATE_WORD = { APROVADO: "aprovados", REPROVADO: "reprovados", "EM ANÁLISE": "em análise", REVISAR: "a revisar" };
-const STATE_KEY = { APROVADO: "Aprovado", REPROVADO: "Reprovado", "EM ANÁLISE": "Em análise", REVISAR: "A revisar" };
+ ultimas dias criticos criticas fiscal fiscais notas nota aprovar porcentagem comentario observacao revisao`.split(/\s+/).filter(Boolean)]);
+// Palavras que mudam o sentido da pergunta (período, exclusão, outra disciplina, outro filtro): se sobrarem sem
+// interpretação, a pergunta não é respondida "por aproximação" (melhor recusar do que responder outra coisa).
+const BLOQUEIA = new Set(`ontem amanha anteontem janeiro fevereiro marco abril maio junho julho agosto setembro outubro novembro dezembro
+ ano anos dia data datas periodo desde entre antes depois ate exceto menos sem fora nao nunca nenhum nenhuma
+ telecom mecanica civil tubulacao caldeiraria estrutura estruturas pintura isolamento automacao
+ inspetor inspetores emitente emitentes area areas localizacao raia unidade maior menor acima abaixo primeiro primeiros
+ previsao prever previsto meta metas prazo prazos`.split(/\s+/).filter(Boolean));
+const NAO_APROVADO = "NÃO APROVADO";
+const STATE_WORD = { APROVADO: "aprovados", REPROVADO: "reprovados", "EM ANÁLISE": "em análise", REVISAR: "a revisar", [NAO_APROVADO]: "não aprovados" };
+const STATE_KEY = { APROVADO: "Aprovado", REPROVADO: "Reprovado", "EM ANÁLISE": "Em análise", REVISAR: "A revisar", [NAO_APROVADO]: "Não aprovados" };
 const DISC_NAME = { [ELE]: "Elétrica", [INS]: "Instrumentação" };
-const NAMES = { documents: "Documentos", summary: "Indicadores", comparison: "Comparação entre disciplinas", pending: "Pendências", pending_rank: "Ranking de pendências", rejections: "Motivos de reprovação", health: "Diagnóstico da base", briefing: "Prioridades operacionais", sgp: "Status SGP", sigem: "Envio SIGEM", audit: "Auditoria", lookup: "Consulta por identificador", grds: "GRDs emitidas", executive: "Painel executivo", matrix: "Mapa documental", action_queue: "Fila de tratamento", dossier: "Dossiê documental", recurrence: "Reprovações repetidas", evolution: "Evolução histórica", my_work: "Minhas atividades", team_work: "Carga da equipe" };
-const PRIORITY = ["recurrence", "rejections", "pending_rank", "evolution", "my_work", "team_work", "action_queue", "matrix", "executive", "briefing", "health", "audit", "sgp", "sigem", "dossier", "lookup", "grds", "pending", "comparison", "summary"];
-export const EXEMPLOS = ["Painel executivo", "Quantos documentos reprovados de Instrumentação?", "Quantos documentos aprovados de Elétrica?", "Resumo geral", "Comparar Elétrica e Instrumentação", "Pendências", "Ranking de pendências", "Comentários de reprovação", "Aguardando envio SIGEM", "Documentos postados no SIGEM", "Resumo SGP", "Diagnóstico da base", "Fila de tratamento", "Mapa documental", "Reprovações repetidas", "Evolução últimos 30 dias", "Resumo de GRDs", "Achados da auditoria"];
+const NAMES = { documents: "Documentos", summary: "Indicadores", comparison: "Comparação entre disciplinas", pending: "Pendências", pending_rank: "Ranking de pendências", rejections: "Motivos de reprovação", health: "Diagnóstico da base", briefing: "Prioridades operacionais", sgp: "Status SGP", sigem: "Envio SIGEM", audit: "Auditoria", lookup: "Consulta por identificador", grds: "GRDs emitidas", nf: "Nota fiscal", nf_list: "Notas fiscais", executive: "Painel executivo", matrix: "Mapa documental", action_queue: "Fila de tratamento", dossier: "Dossiê documental", recurrence: "Reprovações repetidas", evolution: "Evolução histórica", my_work: "Minhas atividades", team_work: "Carga da equipe" };
+const PRIORITY = ["recurrence", "rejections", "pending_rank", "evolution", "my_work", "team_work", "action_queue", "matrix", "executive", "briefing", "health", "audit", "sgp", "sigem", "dossier", "lookup", "nf_list", "grds", "pending", "comparison", "summary"];
+export const EXEMPLOS = ["Painel executivo", "O que falta aprovar?", "Qual a última GRD?", "Notas fiscais", "O que é GRD?", "Quantos documentos reprovados de Instrumentação?", "Quantos documentos aprovados de Elétrica?", "Resumo geral", "Comparar Elétrica e Instrumentação", "Pendências", "Ranking de pendências", "Comentários de reprovação", "Aguardando envio SIGEM", "Documentos postados no SIGEM", "Resumo SGP", "Diagnóstico da base", "Fila de tratamento", "Mapa documental", "Reprovações repetidas", "Evolução últimos 30 dias", "Resumo de GRDs", "Achados da auditoria"];
 const ID_GRD = /\bgrd\s*(?:n|no|nr|numero|num|#|:|=|-)?\.?\s*[:=#-]?\s*(\d{1,6})\b/g;
 const ID_EXPLICIT = /\b(tag|taxonomia|documento)\s*[:=#-]?\s*([a-z0-9][\w.\-/]*\d[\w.\-/]*|[a-z0-9]+-[\w.\-/]+)/g;
-const ID_BARE = /(?<![\w.\-/])([a-z]{1,8}\w*[-_./][\w.\-/]*\d[\w.\-/]*|[a-z]{2,8}\d{3,}[\w.\-/]*)(?![\w.\-/])/g;
+const ID_NF = /\b(?:nfe|nf|notas? fiscal|nota)\s*(?:n|no|nr|numero|num|#|:|=|-)?\s*[:=#-]?\s*(\d[\d.]*\d|\d)\b/g;
+const ID_BARE =/(?<![\w.\-/])([a-z]{1,8}\w*[-_./][\w.\-/]*\d[\w.\-/]*|[a-z]{2,8}\d{3,}[\w.\-/]*)(?![\w.\-/])/g;
 
 // difflib.SequenceMatcher.ratio (Ratcliff/Obershelp)
 function blocos(a, b) {
@@ -330,12 +349,14 @@ function scan(words) {
   const slots = { topics: [], ids: [], state: [], sigem_state: [], disc: new Set(), days: [], severity: [], pair: false };
   const take = (re, fn) => { w = w.replace(re, (...m) => { const r = fn(m); return r === undefined || r === null || r === false ? " " : r; }); };
   take(ID_GRD, (m) => { slots.ids.push(["grd", m[1]]); });
+  take(ID_NF, (m) => { slots.ids.push(["nf", m[1].replace(/\./g, "")]); });
   take(ID_EXPLICIT, (m) => { slots.ids.push([m[1] !== "tag" ? "taxonomia" : "tag", m[2]]); });
   take(ID_BARE, (m) => {
     const code = m[1];
     if (!/[a-z]/.test(code) || !/\d/.test(code) || code.length < 4) return m[0];
     slots.ids.push([(code.match(/[-_./]/g) || []).length >= 3 ? "taxonomia" : "tag", code]);
   });
+  w = w.replace(/\s+/g, " ");   // sem o identificador, "por que a TAG X foi reprovada" vira "por que a foi reprovada"
   for (const [pattern, slot, value] of PHRASES) {
     take(new RegExp("(?<![\\w-])(?:" + pattern + ")(?![\\w-])", "g"), (m) => {
       if (slot === "topic") slots.topics.push(value);
@@ -371,12 +392,28 @@ function resolve(slots) {
   const suffix = one ? ` de ${DISC_NAME[one]}` : "";
   const sub = (a, b) => [...a].every((x) => b.has(x));
   if (ids.length) {
+    // Pergunta sobre um identificador ("a TAG X foi postada?", "por que a TAG X foi reprovada?", "qual a NF da GRD 357?"):
+    // a resposta é o dossiê dele, que traz situação, SIGEM, SGP, NF e comentário. Só a GRD filtra pela situação.
     const [kind, term] = ids[0];
-    if (state || sstate || days.size || sev.size || [...topics].some((t) => !["dossier", "lookup", "summary", "grds"].includes(t))) return null;
+    const permitidos = ["dossier", "lookup", "summary", "grds", "sigem", "sgp", "rejections", "pending", "documents", "revinfo", "nf_list", "comparison"];
+    if (days.size || sev.size || [...topics].some((t) => !permitidos.includes(t))) return null;
+    const d = both ? "" : one;
+    if (kind === "nf") return Req("nf", d, "", "nf", term);
+    if (kind === "grd" && !(Number(term) >= 1 && Number(term) <= 99999)) return null;
+    if (kind === "grd" && state) return Req("dossier", d, state, "grd", term);
     if (topics.has("lookup") && !topics.has("dossier")) return `Consultar ${kind} ${term}` + (both ? "" : suffix);
     return `Dossiê ${kind} ${term}` + (both ? "" : suffix);
   }
   topics.delete("lookup");
+  if (topics.has("revinfo")) return null;   // "revisão" só faz sentido com uma TAG, taxonomia ou GRD
+  if (state === NAO_APROVADO) {
+    if (sstate || ![...topics].every((t) => ["documents", "summary", "comparison", "pending"].includes(t))) return null;
+    return Req("documents", both ? "" : one, NAO_APROVADO);
+  }
+  if (topics.has("nf_list")) {
+    if (state || sstate || days.size || sev.size || [...topics].some((t) => !["nf_list", "summary", "documents", "grds"].includes(t))) return null;
+    return Req("nf_list", both ? "" : one);
+  }
   if (days.size && !topics.size) topics = new Set(["evolution"]);
   if (sstate && sub(topics, new Set(["documents", "summary", "pending", "sigem", "grds"]))) {
     if (state && !(state === "APROVADO" && sstate === WAIT)) return null;
@@ -441,13 +478,22 @@ function canonical(question, previous) {
       [["Painel executivo", "Painel executivo"], ["Reprovados de Instrumentação", "Quantos documentos reprovados de Instrumentação?"], ["O que falta enviar ao SIGEM", "Aguardando envio SIGEM"]]);
   if (s.startsWith("e ") && !previous) return null;
   const [slots, unknown] = analyze(question);
-  if (unknown.length) return null;
+  if (unknown.length && !tolerado(slots, unknown)) return null;
+  // "quais são?", "mostra a lista", "detalha": a mesma consulta de antes, agora com as linhas.
+  if (previous && semAssunto(slots) && /\b(?:quais|qual|lista|listar|mostra|mostre|mostrar|ver|detalha|detalhe|detalhar|tabela|abre|abrir|exibe|exibir)\b/.test(s)) {
+    if (["summary", "comparison"].includes(previous.topic)) return Req("documents", previous.discipline, previous.state);
+    return previous;
+  }
   if (s.startsWith("e ") && previous) return follow(slots, previous);
   return resolve(slots);
 }
+const semAssunto = (sl) => !sl.topics.length && !sl.ids.length && !sl.state.length && !sl.sigem_state.length && !sl.disc.size && !sl.days.length && !sl.severity.length;
+// Até 3 palavras soltas são ignoradas ("pessoal", "rapidinho", um nome) desde que a pergunta tenha um assunto
+// reconhecido e nenhuma delas mude o sentido (número, período, exclusão, outra disciplina). A resposta diz o que ignorou.
+const tolerado = (sl, unknown) => unknown.length <= 3 && !semAssunto(sl) && !unknown.some((w) => /\d/.test(w) || BLOQUEIA.has(w) || w.length > 20);
 export function describe(r) {
   const parts = [NAMES[r.topic] || r.topic];
-  if (["dossier", "lookup"].includes(r.topic) && r.key) parts.push(`${r.key.toUpperCase()} ${r.term.toUpperCase()}`);
+  if (["dossier", "lookup", "nf"].includes(r.topic) && r.key) parts.push(`${r.key.toUpperCase()} ${r.term.toUpperCase()}`);
   if (r.topic === "evolution" && r.term) parts.push(`últimos ${r.term} dias`);
   if (!["health", "briefing"].includes(r.topic)) parts.push(DISC_NAME[r.discipline] || "Todas as disciplinas");
   if (r.state && r.topic !== "evolution") parts.push(STATE_KEY[r.state] || r.state);
@@ -575,9 +621,11 @@ export function execution(md, r) {
       const d = per.get(k); d.grds.add(g); d.docs.add(fold(R.tax(x))); d.records++;
     }
     const order = (a, b) => (isDigit(a) && isDigit(b) ? Number(a) - Number(b) : isDigit(a) ? -1 : isDigit(b) ? 1 : a < b ? -1 : 1);
-    const rows = [...per.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([n, d]) => { const ns = [...d.grds].sort(order); return [n, ns.length, z5(ns[0]), z5(ns[ns.length - 1]), d.docs.size, d.records]; });
+    // Primeira/última: só números de GRD (um nome fora do padrão na pasta não é "a última GRD").
+    const numericas = (xs) => { const ns = [...xs].sort(order), d = ns.filter(isDigit); return d.length ? d : ns; };
+    const rows = [...per.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([n, d]) => { const ns = numericas(d.grds); return [n, d.grds.size, z5(ns[0]), z5(ns[ns.length - 1]), d.docs.size, d.records]; });
     const total = new Set([...per.values()].flatMap((d) => [...d.grds]));
-    const lastG = total.size ? [...total].sort(order).pop() : "—";
+    const lastG = total.size ? numericas(total).pop() : "—";
     return result(`GRDs emitidas • ${scope}: ${total.size} GRD(s) distintas na base consolidada.`, rows, ["Disciplina", "GRDs distintas", "Primeira GRD", "Última GRD", "Documentos", "Registros"],
       [["GRDs distintas", total.size], ["Última GRD", z5(lastG)], ["Documentos", new Set([...per.values()].flatMap((d) => [...d.docs])).size], ["Registros", [...per.values()].reduce((a, d) => a + d.records, 0)]],
       rows.map(([n, k]) => [n, k]), "Contagem pelas GRDs presentes na base consolidada. Para o conteúdo de uma GRD, pergunte: Consultar GRD 123.");
@@ -601,10 +649,42 @@ export function execution(md, r) {
       const ds = new Set(rs.map(R.disc));
       if (disc && !(ds.size === 1 && ds.has(disc))) continue;
       const bucket = STATUS.slice(0, 3).includes(st) ? st : "REVISAR";
-      if (r.state && bucket !== r.state) continue;
+      if (r.state === NAO_APROVADO ? bucket === "APROVADO" : r.state && bucket !== r.state) continue;
       rows.push(row(rs[0], st));
     }
-    return result(`Documentos únicos na última GRD • ${scope} • ${r.state || "Todos"}: ${rows.length} documento(s).`, rows, HEAD, [[r.state || "Documentos", rows.length]], group(rows, 4), "Para conflitos ou várias revisões na mesma GRD, consulte a rastreabilidade antes de agir.");
+    return result(`Documentos únicos na última GRD • ${scope} • ${r.state || "Todos"}: ${rows.length} documento(s).`, rows, HEAD, [[r.state || "Documentos", rows.length]], r.state === NAO_APROVADO ? group(rows, 5) : group(rows, 4), "Para conflitos ou várias revisões na mesma GRD, consulte a rastreabilidade antes de agir.");
+  }
+  if (r.topic === "nf") {
+    const alvo = String(r.term).replace(/\D/g, "").replace(/^0+/, "");
+    const cur = atualPorRegistro(md);
+    const sel = md.records.filter((x) => ok(x) && nfRec(md, x).replace(/^0+/, "") === alvo)
+      .sort((a, b) => Number(keyGrd(R.grd(a))) - Number(keyGrd(R.grd(b))) || (R.tax(a) < R.tax(b) ? -1 : 1));
+    const rows = sel.map((x) => [z5(keyGrd(R.grd(x))), nfRec(md, x), R.tax(x), norm(x.raw[1]), x.tag, R.disc(x), x.per_grd, cur.get(x) || "HISTÓRICO (há GRD mais nova)", norm(x.raw[5]), String(R.path(x))]);
+    const grds = [...new Set(rows.map((x) => x[0]))], st = mostCommon(counter(sel.map((x) => x.per_grd)));
+    if (!sel.length) return { ...result(`Não encontrei a NF ${alvo} no nome das pastas das GRDs${disc ? " de " + scope : ""}.`, [], [], [], [], "A nota fiscal vem do nome da pasta da GRD (ex.: “GRD 00357 - NF 49111”). Pastas sem NF no nome não entram.", true), actions: [["Ver as notas fiscais", "Notas fiscais"]] };
+    return result(`A NF ${alvo} tem ${fmtN(sel.length)} documento(s) em ${grds.length} GRD(s) (${lista(grds.slice(0, 6))}${grds.length > 6 ? "…" : ""}): ${lista(st.map(([k, n]) => `${fmtN(n)} ${(STATE_WORD[k] || k.toLowerCase())}`))} naquela GRD.`,
+      rows, ["GRD", "Nota fiscal", "Taxonomia", "REV", "TAG", "Disciplina", "Status desta GRD", "Situação atual", "Comentário GRD", "Arquivo original"],
+      [["Documentos", sel.length], ["GRDs", grds.length], ...st.map(([k, n]) => [k, n])], st,
+      "A NF vem do nome da pasta da GRD. “Situação atual” considera a última GRD de cada documento (pode ser outra GRD, sem NF).");
+  }
+  if (r.topic === "nf_list") {
+    const per = new Map();
+    for (const x of md.records) {
+      if (!ok(x)) continue;
+      const nf = nfRec(md, x); if (!nf) continue;
+      if (!per.has(nf)) per.set(nf, { grds: new Set(), discs: new Set(), n: 0, ap: 0, rp: 0 });
+      const p = per.get(nf); p.grds.add(z5(keyGrd(R.grd(x)))); p.discs.add(DISC_NAME[R.disc(x)] || R.disc(x)); p.n++;
+      if (x.per_grd === "APROVADO") p.ap++; else if (x.per_grd === "REPROVADO") p.rp++;
+    }
+    const ord = (a) => (a === NF_SEM ? Infinity : Number(a));
+    const rows = [...per.entries()].sort((a, b) => ord(a[0]) - ord(b[0])).map(([nf, p]) => [nf, [...p.grds].sort().join(", "), [...p.discs].join(" | "), p.n, p.ap, p.rp, p.n - p.ap - p.rp]);
+    if (!rows.length) return result(`Não encontrei nota fiscal no nome das pastas das GRDs${disc ? " de " + scope : ""}.`, [], [], [], [], "", true);
+    const top = [...rows].sort((a, b) => b[3] - a[3])[0], total = rows.reduce((a, x) => a + x[3], 0);
+    const nums = rows.filter((x) => x[0] !== NF_SEM).length;
+    return { ...result(`Encontrei ${fmtN(nums)} nota(s) fiscal(is) no nome das pastas${disc ? " de " + scope : ""}, somando ${fmtN(total)} registro(s). A com mais documentos é a ${top[0] === NF_SEM ? "pasta “NF” sem número" : "NF " + top[0]} (${fmtN(top[3])}).`,
+      rows, ["Nota fiscal", "GRDs", "Disciplina", "Documentos", "Aprovados (na GRD)", "Reprovados (na GRD)", "Outros"],
+      [["Notas fiscais", nums], ["Registros com NF", total]], [...rows].sort((a, b) => b[3] - a[3]).slice(0, 12).map((x) => ["NF " + x[0], x[3]]),
+      "A NF vem do nome da pasta da GRD (ex.: “GRD 00357 - NF 49111”). Para os itens de uma nota, pergunte: NF 49111."), actions: top[0] !== NF_SEM ? [[`Itens da NF ${top[0]}`, `NF ${top[0]}`]] : [] };
   }
   throw new Recusa("Consulta não suportada.");
 }
@@ -700,7 +780,9 @@ function pro(md, r) {
   }
   if (r.topic === "dossier") {
     const match = (x) => (r.key === "tag" ? tagKey(x.tag) === tagKey(r.term) : r.key === "grd" ? keyGrd(R.grd(x)) === keyGrd(r.term) : fold(R.tax(x)) === r.term || fold(R.base(x)) === r.term);
-    const chosen = md.records.filter((x) => (!r.discipline || R.disc(x) === r.discipline) && match(x));
+    // GRD com situação ("quais estão reprovadas na GRD 12"): só as conferências daquela GRD com esse status.
+    const naSituacao = (x) => !r.state || (r.state === NAO_APROVADO ? x.per_grd !== "APROVADO" : bucket(x.per_grd) === r.state);
+    const chosen = md.records.filter((x) => (!r.discipline || R.disc(x) === r.discipline) && match(x) && naSituacao(x));
     const current = new Map(); for (const [, [st, rs]] of md.current) for (const x of rs) current.set(x, st);
     const sortKey = (x) => { const g = keyGrd(R.grd(x)); return [revisionKey(x.raw)[0], isDigit(g) ? 0 : 1, isDigit(g) ? Number(g) : 0, norm(x.raw[1]), String(R.path(x)), norm(R.line(x))]; };
     const cmp = (a, b) => { const A = sortKey(a), B = sortKey(b); for (let i = 0; i < A.length; i++) if (A[i] !== B[i]) return A[i] < B[i] ? -1 : 1; return 0; };
@@ -711,14 +793,14 @@ function pro(md, r) {
       let st = current.get(x) ?? x.per_grd;
       if (x.conflict || R.state(x) !== "OK") st = "REVISAR • " + (x.conflict ? "CONFLITO" : R.state(x));
       states.set(position, (states.get(position) || 0) + 1);
-      rows.push([position, x.tag, R.tax(x), norm(x.raw[1]), norm(R.grd(x)), R.disc(x), st, x.per_grd, exact, line, lastRev, lastStatus, R.sgp(x), norm(x.raw[5]), String(R.path(x)), R.line(x)]);
+      rows.push([position, x.tag, R.tax(x), norm(x.raw[1]), norm(R.grd(x)), nfRec(md, x), R.disc(x), st, x.per_grd, exact, line, lastRev, lastStatus, R.sgp(x), norm(x.raw[5]), String(R.path(x)), R.line(x)]);
     }
     const docs = new Set(chosen.map((x) => revisionKey(x.raw)[0])).size, grds = new Set(chosen.map((x) => keyGrd(R.grd(x)))).size;
     const insights = [["info", "Identidade e ordem", `${docs} taxonomia(s) lógica(s). Ordem por número da GRD; não é uma data de emissão. ATUAL refere-se à última GRD global da taxonomia.`]];
     if (r.key === "tag" && docs > 1) insights.push(["warning", "TAG com múltiplos documentos", "A TAG normalizada corresponde a várias taxonomias. Não trate como um único relatório."]);
     if (!rows.length) insights.push(["warning", "Identificador não localizado", "Nenhuma ocorrência no recorte atual. Confira o código e a abrangência das fontes."]);
     return make(md, r, `Dossiê ${r.key.toUpperCase()} ${r.term.toUpperCase()} • ${rows.length} ocorrência(s) em ${grds} GRD(s)`,
-      ["Posição", "TAG", "Taxonomia", "REV", "GRD", "Disciplina", "Situação", "Status desta GRD", "SIGEM • REV exata", "Linha SIGEM", "REV última SIGEM", "Status última linha SIGEM", "Status SGP", "Comentário GRD", "Arquivo original", "Linha de origem"], rows, {
+      ["Posição", "TAG", "Taxonomia", "REV", "GRD", "Nota fiscal", "Disciplina", "Situação", "Status desta GRD", "SIGEM • REV exata", "Linha SIGEM", "REV última SIGEM", "Status última linha SIGEM", "Status SGP", "Comentário GRD", "Arquivo original", "Linha de origem"], rows, {
         metrics: [["Taxonomias", docs], ["GRDs", grds], ["Ocorrências", rows.length], ["Registros atuais", states.get("ATUAL") || 0]], bars: [...states.entries()], insights,
         actions: [["Mapa documental", "Mapa documental" + suffix], ["Reprovações repetidas", "Reprovações repetidas" + suffix]],
         advice: "Status de revisão no SIGEM e SGP vêm das fontes importadas atuais, não de uma consulta feita na data da GRD. Conflitos permanecem visíveis.",
@@ -798,24 +880,347 @@ function pro(md, r) {
   throw new Recusa("Análise profissional não suportada.");
 }
 
+// ---------------- camada de conversa: frases diretas, TAG em qualquer formato, NF e respostas prontas ----------------
+const fmtN = (v) => (typeof v === "number" ? v.toLocaleString("pt-BR") : String(v));
+const lista = (xs) => (xs.length <= 1 ? xs.join("") : xs.slice(0, -1).join(", ") + " e " + xs[xs.length - 1]);
+const cap = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
+const corta = (s, n) => { s = norm(s).replace(/\s+/g, " ").replace(/^["“”']+|["“”']+$/g, "").trim(); return s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s; };
+const fmtData = (v) => { const t = Date.parse(v); return Number.isNaN(t) ? norm(v) || "—" : new Date(t).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); };
+const somaObj = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
+const fonteBase = (md) => `Base publicada: ${md.m.consulta.loaded_at}` + (md.m.last_run ? ` | Última consolidação: ${md.m.last_run}` : "");
+
+// Nota fiscal: a mesma regra das telas do site (nome da pasta mais próxima da planilha que cita NF).
+const RE_NF = /(?<![A-Za-z0-9])NF(?![A-Za-z])\s*[-–:.]?\s*(\d[\d.]*\d|\d)?/i;
+const NF_SEM = "Sem número";
+const nfCache = new Map();
+function nfDoCaminho(md, c) {
+  c = String(c ?? "");
+  if (!c) return "";
+  if (nfCache.has(c)) return nfCache.get(c);
+  const raiz = String(md.m.consulta.root ?? "").replace(/[\\/]+$/, "");
+  const rel = raiz && c.toLowerCase().startsWith(raiz.toLowerCase() + "\\") ? c.slice(raiz.length + 1) : c;
+  let nf = "";
+  for (const p of rel.split(/[\\/]/).filter(Boolean).slice(0, -1).reverse()) {
+    const m = RE_NF.exec(p);
+    if (m) { nf = m[1] ? m[1].replace(/\./g, "") : NF_SEM; break; }
+  }
+  nfCache.set(c, nf);
+  return nf;
+}
+const nfRec = (md, x) => nfDoCaminho(md, R.path(x));
+const ATUAIS = new WeakMap();
+function atualPorRegistro(md) {
+  let m = ATUAIS.get(md.records);
+  if (!m) { m = new Map(); for (const [, [st, rs]] of md.current) for (const x of rs) m.set(x, st); ATUAIS.set(md.records, m); }
+  return m;
+}
+
+// TAGs da base em qualquer formato: "mce 19 0002", "MCE190002" e "mce-19-0002" viram "TAG MCE-19-0002".
+const TAGS = new WeakMap();
+function indiceTags(md) {
+  let ix = TAGS.get(md.records);
+  if (!ix) { ix = new Map(); for (const x of md.records) { const k = tagKey(x.tag); if (k && !ix.has(k)) ix.set(k, norm(x.tag)); } TAGS.set(md.records, ix); }
+  return ix;
+}
+const pontaLimpa = (t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+export function marcarTags(question, md) {
+  const ix = indiceTags(md), toks = String(question).split(/\s+/).filter(Boolean), out = [];
+  let mudou = false;
+  for (let i = 0; i < toks.length;) {
+    let achou = null;
+    for (let n = Math.min(4, toks.length - i); n >= 1 && !achou; n--) {
+      const partes = toks.slice(i, i + n).map(pontaLimpa);
+      if (partes.some((p) => !p)) continue;
+      const k = tagKey(partes.join(""));
+      if (k.length >= 4 && /\d/.test(k) && /\p{L}/u.test(k) && ix.has(k)) achou = [n, ix.get(k)];
+    }
+    if (!achou) { out.push(toks[i]); i++; continue; }
+    const antes = out.length ? fold(pontaLimpa(out[out.length - 1])) : "";
+    if (["taxonomia", "grd", "nf"].includes(antes)) { out.push(...toks.slice(i, i + achou[0])); i += achou[0]; continue; }
+    out.push((antes === "tag" ? "" : "TAG ") + achou[1]);
+    mudou = true; i += achou[0];
+  }
+  return mudou ? out.join(" ") : question;
+}
+function tagsParecidas(md, termo, max = 3) {
+  const k = tagKey(termo);
+  if (k.length < 4 || !/\d/.test(k)) return [];
+  const out = [];
+  for (const [kk, t] of indiceTags(md)) if (kk !== k && kk.includes(k)) { out.push(t); if (out.length >= max) break; }
+  return out;
+}
+function parecidasNaPergunta(md, q) {
+  const toks = fold(q).split(/\s+/).map(pontaLimpa).filter(Boolean), out = [];
+  toks.forEach((t, i) => { if (t.length >= 4 && /\d/.test(t) && !["grd", "nf", "nota", "fiscal"].includes(toks[i - 1])) for (const s of tagsParecidas(md, t)) if (!out.includes(s)) out.push(s); });
+  return out.slice(0, 3);
+}
+
+// Frase que responde a pergunta em português (vai no lugar do título da resposta).
+const ROT_SIGEM = { [SENT]: "postados", [WAIT]: "aguardando envio", [REFUSED]: "recusados", [UNKNOWN]: "a verificar" };
+function frase(md, r, a) {
+  const m = md.m, d = r.discipline, em = d ? `em ${DISC_NAME[d]}` : "na base (Elétrica e Instrumentação)", N = a.rows.length;
+  const contagem = (pares) => lista(pares.map(([k, n]) => `${fmtN(n)} ${STATE_WORD[k] || String(k).toLowerCase()}`));
+  switch (r.topic) {
+    case "summary": {
+      const c = d ? (m.status_by_folder || {})[d] || {} : m.status_counts || {};
+      const tot = somaObj(c), ap = c.APROVADO || 0, partes = [`${fmtN(ap)} aprovados (${pctBr(ap, tot)})`];
+      for (const [k, w] of [["REPROVADO", "reprovados"], ["EM ANÁLISE", "em análise"], ["REVISAR", "a revisar"]]) if (c[k]) partes.push(`${fmtN(c[k])} ${w}`);
+      return `${d ? DISC_NAME[d] + " tem" : "A base tem"} ${fmtN(tot)} documentos: ${lista(partes)}.`;
+    }
+    case "documents":
+      if (r.state === NAO_APROVADO) return `${fmtN(N)} documento(s) ${em} ainda não estão aprovados: ${contagem(mostCommon(counter(a.rows.map((x) => bucket(x[5])))))}.`;
+      return `Há ${fmtN(N)} documento(s)${r.state ? " " + STATE_WORD[r.state] : ""} ${em}, pela última GRD de cada um.`;
+    case "comparison": {
+      const k = r.state || "APROVADO";
+      const ps = [ELE, INS].filter((x) => !d || x === d).map((x) => { const c = (m.status_by_folder || {})[x] || {}, t = somaObj(c), v = c[k] || 0; return `${DISC_NAME[x]} tem ${fmtN(v)} de ${fmtN(t)} (${pctBr(v, t)})`; });
+      return `${cap(STATE_WORD[k])} por disciplina: ${lista(ps)}.`;
+    }
+    case "sigem": {
+      if (!r.state) return `Situação no SIGEM ${em} (consulta importada): ${lista(mostCommon(counter(a.rows.map((x) => x[5]))).map(([k, n]) => `${fmtN(n)} ${ROT_SIGEM[k] || String(k).toLowerCase()}`))}.`;
+      const verbo = { [WAIT]: "estão aguardando envio ao SIGEM", [SENT]: "já estão postados no SIGEM (REV exata na consulta importada)", [REFUSED]: "foram recusados no SIGEM", [UNKNOWN]: "precisam ser verificados no SIGEM" };
+      let s = `${fmtN(N)} documento(s) ${em} ${verbo[r.state] || "com estado " + r.state}.`;
+      if (r.state === WAIT && N) {
+        const cand = a.rows.filter((x) => x[9] === "CANDIDATO • CONFERIR").length;
+        s += cand === N ? " Todos estão liberados para conferência antes do envio." : !cand ? " Nenhum está liberado para conferência agora." : ` ${fmtN(cand)} estão liberados para conferência e ${fmtN(N - cand)} estão bloqueados.`;
+        if (!md.send_safe) {
+          const t = md.totals, motivos = [];
+          if (t.errors) motivos.push(`${fmtN(t.errors)} erro(s) de leitura`);
+          if (t.missing) motivos.push(`${fmtN(t.missing)} planilha(s) ausente(s)`);
+          if (t.scan_alerts) motivos.push(`${fmtN(t.scan_alerts)} alerta(s) de varredura`);
+          if (md.publication_pending) motivos.push("publicação pendente");
+          if (!m.sigem_available) motivos.push("consulta SIGEM indisponível");
+          s += ` A fila fica bloqueada enquanto a base tiver alertas de origem${motivos.length ? ": hoje, " + lista(motivos) : ""}.`;
+        }
+      }
+      return s;
+    }
+    case "pending": return `Há ${fmtN(N)} pendência(s) ${em}. As mais comuns: ${lista(mostCommon(counter(a.rows.map((x) => norm(x[0]) || "Não informado"))).slice(0, 3).map(([k, n]) => `${k} (${fmtN(n)})`))}.`;
+    case "pending_rank": {
+      if (!N) return "";
+      const tot = a.rows.reduce((s, x) => s + x[1], 0), [k, n, p] = a.rows[0];
+      return `A pendência mais comum ${em} é “${k}”: ${fmtN(n)} de ${fmtN(tot)} ocorrências (${p}).`;
+    }
+    case "rejections": {
+      const com = a.rows.map((x) => norm(x[6]).replace(/\s+/g, " ")).filter(Boolean);
+      let s = `${fmtN(N)} documento(s) ${em} estão reprovados na última GRD; ${fmtN(com.length)} têm comentário da conferência.`;
+      const top = mostCommon(counter(com.map((c) => c.toLowerCase())))[0];
+      if (top && top[1] >= 2) s += ` O comentário mais repetido (${fmtN(top[1])} documentos): “${corta(com.find((c) => c.toLowerCase() === top[0]), 160)}”`;
+      return s;
+    }
+    case "grds": {
+      const met = (k) => (a.metrics.find((x) => x[0] === k) || [])[1];
+      const lastG = met("Última GRD"), dono = a.rows.find((x) => x[3] === lastG);
+      const por = a.rows.length > 1 ? ` — ${lista(a.rows.map((x) => `${DISC_NAME[x[0]] || x[0]}: ${fmtN(x[1])} (da ${x[2]} à ${x[3]})`))}` : "";
+      return `A última GRD na base é a ${lastG}${dono && a.rows.length > 1 ? ` (${DISC_NAME[dono[0]] || dono[0]})` : ""}. São ${fmtN(met("GRDs distintas") || 0)} GRDs distintas${por}.`;
+    }
+    case "health": {
+      const t = md.totals;
+      return `Diagnóstico: ${fmtN(t.errors || 0)} erro(s) de leitura, ${fmtN(t.missing || 0)} planilha(s) ausente(s) e ${fmtN(t.conflicts || 0)} conflito(s); publicação ${md.publication_pending ? "PENDENTE" : "em dia"}; consulta SIGEM ${m.sigem_available ? "disponível" : "indisponível"}.`;
+    }
+    case "dossier": case "lookup": return fraseId(md, r, a);
+    case "executive": {
+      const met = (k) => (a.metrics.find((x) => x[0] === k) || [])[1], prox = a.insights.find((i) => i[1] === "Próxima prioridade");
+      return `${fmtN(met("Documentos") - met("Não aprovados"))} de ${fmtN(met("Documentos"))} documentos aprovados (${met("Aprovação")})${d ? " em " + DISC_NAME[d] : ""}.${prox ? " Próxima prioridade: " + prox[2] : ""}`;
+    }
+    case "matrix": case "action_queue": {
+      const top = mostCommon(counter(a.rows.map((x) => x[0])))[0];
+      return `${PRO_TOPICS[r.topic]}${d ? " de " + DISC_NAME[d] : ""}: ${fmtN(N)} documento(s)${r.state ? " " + STATE_WORD[r.state] : ""}.${top ? ` O grupo maior é “${top[0]}”, com ${fmtN(top[1])}.` : ""}`;
+    }
+    case "recurrence": {
+      if (!N) return `Nenhum documento${d ? " de " + DISC_NAME[d] : ""} foi reprovado em duas ou mais GRDs.`;
+      const [tag, , , n, lst, st] = a.rows[0];
+      return `${fmtN(N)} documento(s)${d ? " de " + DISC_NAME[d] : ""} foram reprovados em duas ou mais GRDs. O que mais voltou foi a TAG ${tag}: ${fmtN(n)} reprovações (GRDs ${lst}); hoje está ${st}.`;
+    }
+  }
+  return "";
+}
+function fraseId(md, r, a) {
+  const d = r.discipline, ondeD = d ? ` em ${DISC_NAME[d]}` : "";
+  const match = (x) => (r.key === "tag" ? tagKey(x.tag) === tagKey(r.term) : r.key === "grd" ? keyGrd(R.grd(x)) === keyGrd(r.term) : fold(R.tax(x)) === r.term || fold(R.base(x)) === r.term);
+  const todos = md.records.filter((x) => (!d || R.disc(x) === d) && match(x));
+  if (r.key === "grd") {
+    const g = z5(keyGrd(r.term));
+    if (!todos.length) return `Não encontrei a GRD ${g} na base${ondeD}.`;
+    const discs = [...new Set(todos.map((x) => DISC_NAME[R.disc(x)] || R.disc(x)))].join(" e ");
+    const nfs = [...new Set(todos.map((x) => nfRec(md, x)).filter(Boolean))];
+    let s = `A GRD ${g} (${discs}${nfs.length ? ", NF " + lista(nfs) : ", sem NF no nome da pasta"}) tem ${fmtN(todos.length)} documento(s): ${lista(mostCommon(counter(todos.map((x) => x.per_grd))).map(([k, n]) => `${fmtN(n)} ${STATE_WORD[k] || k.toLowerCase()}`))}.`;
+    if (r.state) s += a.rows.length ? ` Mostrando ${a.rows.length === 1 ? "o 1" : "os " + fmtN(a.rows.length)} ${STATE_WORD[r.state]}.` : ` Nenhum ${STATE_WORD[r.state].replace(/s$/, "")} nela.`;
+    const cur = atualPorRegistro(md), vig = todos.filter((x) => cur.has(x)).length;
+    if (vig < todos.length) s += ` ${fmtN(todos.length - vig)} deles já têm uma GRD mais nova.`;
+    return s;
+  }
+  const rotulo = r.key === "tag" ? `a TAG ${indiceTags(md).get(tagKey(r.term)) || r.term.toUpperCase()}` : `a taxonomia ${r.term.toUpperCase()}`;
+  if (!todos.length) return `Não encontrei ${rotulo}${ondeD} na base.`;
+  const bases = [...new Set(todos.map((x) => revisionKey(x.raw)[0]))];
+  const desc = (b) => {
+    const [st, rs0] = md.current.get(b) || ["—", []];
+    const rs = rs0.length ? rs0 : todos.filter((x) => revisionKey(x.raw)[0] === b), rec = rs[0];
+    // Última reprovação antiga (numa GRD anterior à atual): responde "por que foi reprovada?" mesmo já aprovada.
+    const antes = todos.filter((y) => revisionKey(y.raw)[0] === b && y.per_grd === "REPROVADO" && !rs.includes(y)).sort((p, q) => Number(keyGrd(R.grd(q))) - Number(keyGrd(R.grd(p))))[0];
+    return { st, g: z5(keyGrd(R.grd(rec))), rev: norm(rec.raw[1]), nf: nfRec(md, rec), exato: evidenceSigem(md, rs)[0], sgp: statusSgp(rs), com: norm(rec.raw[5]), disc: DISC_NAME[R.disc(rec)] || R.disc(rec),
+      antes: antes ? { g: z5(keyGrd(R.grd(antes))), rev: norm(antes.raw[1]), com: norm(antes.raw[5]) } : null };
+  };
+  if (bases.length === 1) {
+    const x = desc(bases[0]), grds = new Set(todos.map((y) => keyGrd(R.grd(y)))).size;
+    let s = `${cap(rotulo)} (${x.disc}) está ${x.st} na última GRD: ${x.g}, REV ${x.rev}${x.nf ? ", NF " + x.nf : ""}. SIGEM (REV ${x.rev}): ${x.exato}. SGP: ${x.sgp}.`;
+    if (x.com && x.st !== "APROVADO") s += ` Comentário da conferência: “${corta(x.com, 220)}”`;
+    else if (x.antes) s += ` Antes foi reprovado na GRD ${x.antes.g} (REV ${x.antes.rev})${x.antes.com ? `: “${corta(x.antes.com, 180)}”` : "."}`;
+    if (grds > 1) s += ` Já passou por ${grds} GRDs (o histórico está na tabela).`;
+    return s;
+  }
+  const seg = bases.map((b) => b.split("_"));
+  let k = 0; while (seg.every((s) => s.length > k + 1 && s[k] === seg[0][k])) k++;
+  const partes = bases.slice(0, 3).map((b, i) => {
+    const x = desc(b);
+    let p = `${seg[i].slice(k).join("_") || b}: ${x.st} (GRD ${x.g}, REV ${x.rev})`;
+    if (x.com && x.st !== "APROVADO") p += ` — “${corta(x.com, 120)}”`;
+    else if (x.antes) p += ` — reprovado antes na GRD ${x.antes.g}${x.antes.com ? ": “" + corta(x.antes.com, 100) + "”" : ""}`;
+    return p;
+  });
+  return `${cap(rotulo)} tem ${bases.length} documentos — ${partes.join("; ")}${bases.length > 3 ? "; …" : ""}.`;
+}
+function completar(md, r, a) {
+  if (a.unavailable) return a;
+  let f = "";
+  try { f = frase(md, r, a); } catch { f = ""; }
+  const out = f ? { ...a, text: f } : { ...a };
+  if (["dossier", "lookup"].includes(r.topic) && !a.rows.length) {
+    if (r.state) out.insights = out.insights.filter((i) => i[1] !== "Identificador não localizado");
+    else if (r.key !== "grd") { const sim = tagsParecidas(md, r.term); if (sim.length) out.actions = [...sim.map((t) => [`TAG ${t}`, `TAG ${t}`]), ...out.actions].slice(0, 4); }
+  }
+  return out;
+}
+
+// ---------------- respostas prontas: conversa, conceitos do GRD, "como faço" e dados da base ----------------
+// Só valem para perguntas sem número e sem TAG (essas vão sempre para a base). Botões "#ir:Área|aba" abrem telas.
+const pronta = (md, text, o = {}) => ({ ...answer(md, null, text, [], [], { source: o.source || "Resposta pronta do Volt", insights: o.insights || [], actions: o.actions || [], advice: o.advice || "" }), auto: true });
+const nomeDe = (u) => { const p = String(u || "").split(/[._\-\s]/)[0]; return p ? p[0].toUpperCase() + p.slice(1) : ""; };
+const saudacao = () => { const h = new Date().getHours(); return h >= 5 && h < 12 ? "Bom dia" : h >= 12 && h < 18 ? "Boa tarde" : "Boa noite"; };
+function limparPergunta(q) {
+  let c = fold(q).replace(/[?!,;:()[\]{}"“”‘’`´°ºª.…]+/g, " ").replace(/\s+/g, " ").trim();
+  c = c.replace(/^(?:(?:ei|oi|ola|opa|e ai|volt|hey)\s+)+(?=\S)/, "").replace(/^(?:por favor|pf|pfv)\s+/, "");
+  c = c.replace(/^(?:(?:voce|vc)\s+)?(?:(?:sabe|saberia|pode|poderia|consegue|conseguiria)\s+(?:me\s+)?(?:dizer|falar|informar|responder)\s+|(?:sabe|saberia)\s+(?=(?:o que|oque|qual|quais|quando|como|onde|quem|quantos|quantas)\s))/, "");
+  c = c.replace(/^(?:me |nos )?(?:diz|diga|fala|fale|conta|conte|informa|informe|responde)\s+/, "");
+  c = c.replace(/^(?:me |nos )?(?:explica|explique|defina|define)(?: (?:pra|para) (?:mim|nos))?(?: o que (?:e|significa|sao))?\s+/, "o que e ");
+  return c.replace(/(?:\s+(?:por favor|pf|pfv|volt|ai|hein|rs|k{2,}|haha\w*))+$/, "").trim();
+}
+const ajuda = (md, texto) => {
+  const tag = md.records.find((x) => /\d/.test(x.tag || ""))?.tag || "FE-120942";
+  return pronta(md, texto, {
+    insights: [["info", "Situação dos documentos", "“quantos reprovados na instrumentação?”, “o que falta aprovar?”, “taxa de aprovação da elétrica”"],
+      ["info", "Um documento, GRD ou nota", `digite a TAG (ex.: ${tag}), a GRD (“GRD 357”) ou a nota fiscal (“NF 49111”). Também respondo “a TAG ${tag} foi postada?” ou “por que foi reprovada?”`],
+      ["info", "SIGEM, SGP e pendências", "“o que falta enviar ao SIGEM?”, “recusados no SIGEM”, “motivos de reprovação”, “ranking de pendências”"],
+      ["info", "Análises", "painel executivo, fila de tratamento, mapa documental, reprovações repetidas, evolução dos últimos 30 dias"],
+      ["info", "Dúvidas", "“o que é AP/RP?”, “o que significa REVISAR?”, “como exportar?”, “quando a base foi atualizada?”"]],
+    actions: [["Painel executivo", "Painel executivo"], ["O que falta aprovar?", "O que falta aprovar?"], ["Notas fiscais", "Notas fiscais"]],
+  });
+};
+const OQUE = "(?:o que (?:e|eh|sao|significa|significam|quer dizer|seria|seriam)|oque (?:e|significa)|que e|qual (?:e )?o significado (?:de|da|do|dos|das)|significado (?:de|da|do|dos|das)|definicao (?:de|da|do)|pra que serve|para que serve|como funciona|como funcionam)";
+const conceito = (termo) => new RegExp(`^(?:${OQUE}) (?:(?:o|a|os|as|um|uma|esse|essa|esse tal de|essa tal de) )?(?:(?:status|situacao|estado|termo|sigla|coluna|campo) )?(?:${termo})$|^(?:${termo}) (?:e o que|significa o que|quer dizer o que|o que e|o que significa)$`);
+const ultimaGrd = (md) => { let mx = 0; for (const x of md.records) { const g = Number(keyGrd(R.grd(x))); if (g > mx) mx = g; } return z5(String(mx)); };
+const CONCEITOS = [
+  ["grds?|guias? de remessa(?: de documentos)?", (md) => pronta(md, `GRD é a Guia de Remessa de Documentos: o lote numerado (ex.: GRD 00357) em que os relatórios vão para conferência. Na conferência cada documento recebe AP (aprovado) ou RP (reprovado), com comentário quando há problema. A situação atual de um documento é sempre a da última GRD em que ele aparece. Hoje a base tem ${fmtN(md.totals.grds || 0)} GRDs; a última é a ${ultimaGrd(md)}.`,
+    { source: fonteBase(md), actions: [["Resumo de GRDs", "Resumo de GRDs"], ["O que é AP/RP?", "O que é AP/RP?"]] })],
+  ["ap ?/? ?rp|ap e rp|ap|rp|aprovacao e reprovacao", (md) => pronta(md, "AP e RP são as duas colunas da conferência na GRD: AP marcado = APROVADO; RP marcado = REPROVADO; nenhum dos dois = EM ANÁLISE; os dois marcados (ou valor inválido) = REVISAR AP/RP.",
+    { actions: [["O que significa REVISAR?", "O que significa REVISAR?"]] })],
+  ["sigem", (md) => pronta(md, "O SIGEM é o sistema oficial onde os documentos aprovados são postados. O GRD não consulta o SIGEM ao vivo: lê a Consulta Geral importada e classifica cada documento e REV em POSTADO, AGUARDANDO ENVIO, RECUSADO SIGEM ou VERIFICAR SIGEM. Essa classificação é consultiva e não autoriza envio.",
+    { actions: [["O que falta enviar", "Aguardando envio SIGEM"], ["Recusados no SIGEM", "Documentos recusados no SIGEM"]] })],
+  ["sgp", (md) => pronta(md, "O SGP é uma fonte consultiva com o status dos aprovadores (relatório Status e Aprovadores), por documento e REV exata. Ajuda a acompanhar o andamento, mas não define a aprovação na GRD nem a postagem no SIGEM.", { actions: [["Resumo SGP", "Resumo SGP"]] })],
+  ["taxonomias?", (md) => { const ex = md.records[0] ? R.tax(md.records[0]) : ""; return pronta(md, `Taxonomia é o código completo do documento${ex ? ", por exemplo " + ex : ""}. Sem o sufixo da revisão (_0, _A, _B…) ela identifica o documento; o último trecho é a TAG.`); }],
+  ["tags?", (md) => { const t = md.records.find((x) => /\d/.test(x.tag || ""))?.tag || ""; return pronta(md, `TAG é o identificador do equipamento ou item inspecionado${t ? " (ex.: " + t + ")" : ""}. Ela fica no fim da taxonomia, e uma mesma TAG pode ter mais de um documento. Para ver tudo de uma TAG, é só digitá-la aqui.`); }],
+  ["rev|revisao|revisoes", (md) => pronta(md, "REV é a revisão do documento. A primeira emissão é a REV 0; a cada reemissão ela sobe: 0 → A → B → C… Um documento reprovado volta corrigido em uma GRD nova, com a revisão seguinte.")],
+  ["aprovad[oa]s?", (md) => pronta(md, "APROVADO: na última GRD do documento, a conferência marcou AP. O próximo passo é o envio ao SIGEM.", { actions: [["O que falta enviar", "Aguardando envio SIGEM"]] })],
+  ["reprovad[oa]s?|reprovacao", (md) => pronta(md, "REPROVADO: na última GRD do documento, a conferência marcou RP, normalmente com um comentário do motivo. O documento precisa ser corrigido e reenviado numa GRD nova.", { actions: [["Motivos de reprovação", "Comentários de reprovação"]] })],
+  ["em analise", (md) => pronta(md, "EM ANÁLISE: o documento está na última GRD, mas a conferência ainda não marcou AP nem RP.")],
+  ["revisar|a revisar", (md) => pronta(md, "REVISAR: a base não consegue afirmar a situação com segurança. Acontece com conflito entre conferências, GRD fora de ordem, duas REVs na mesma GRD, fonte com pendência de leitura ou AP/RP inconsistente. Precisa de conferência manual.",
+    { actions: [["Documentos a revisar", "Quantos documentos a revisar"]] })],
+  ["postad[oa]s?|aguardando envio|recusad[oa]s?(?: (?:no )?sigem)?|recusa(?: sigem)?|verificar sigem|estados? (?:do |de envio )?(?:ao |no )?sigem", (md) => pronta(md, "Estados de envio ao SIGEM, pela Consulta Geral importada: POSTADO = a REV exata já aparece no SIGEM; AGUARDANDO ENVIO = aprovado e ainda não postado; RECUSADO SIGEM = a postagem foi recusada; VERIFICAR SIGEM = não dá para afirmar, é preciso conferir no sistema oficial.",
+    { actions: [["Resumo SIGEM", "Resumo SIGEM"]] })],
+  ["pendencias?", (md) => { const c = Object.entries(md.m.categories || {}).sort((a, b) => b[1] - a[1]); return pronta(md, `Pendência é tudo o que pede ação na base. Uma taxonomia pode ter mais de uma. Hoje: ${lista(c.map(([k, n]) => `${k} (${fmtN(n)})`)) || "nenhuma"}.`, { source: fonteBase(md), actions: [["Ranking de pendências", "Ranking de pendências"], ["Abrir Pendências", "#ir:Pendências"]] }); }],
+  ["pre ?alocacao|pre ?alocado|prealocacao", (md) => pronta(md, "Pré-alocação é o cadastro prévio do documento no SIGEM (a lista de documentos previstos no projeto). O GRD mostra essa marcação por DOCUMENTO; ela não confirma a pré-alocação de uma REV específica.")],
+  ["e ?grdt|comprovantes?(?: e ?grdt)?", (md) => pronta(md, "eGRDT é o comprovante de envio registrado no controle de envio eGRDT. O GRD mostra os comprovantes de cada documento e REV, mas eles não confirmam aceite nem mudam a fila de envio.")],
+  ["nf|nfe|nota fiscal|notas fiscais", (md) => pronta(md, "A nota fiscal vem do nome da pasta da GRD (uma pasta com “NF 49111” no nome, por exemplo). Pergunte “NF 49111” para ver os itens de uma nota, ou “notas fiscais” para a lista.", { actions: [["Notas fiscais", "Notas fiscais"]] })],
+  ["consolidacao|consolidar", (md) => pronta(md, `Consolidação é a leitura de todas as conferências das pastas das GRDs para montar a base única, que depois é publicada na nuvem. Roda sozinha a cada 30 minutos em dias úteis; quem tem a área Consolidação pode rodar na hora. A última foi em ${fmtData(md.m.last_run)}.`, { source: fonteBase(md), actions: [["Abrir Consolidação", "#ir:Consolidação"]] })],
+  ["auditoria", (md) => pronta(md, "A Auditoria aponta achados técnicos na base (revisão, GRD, disciplina, fontes), cada um com criticidade, evidência e ação recomendada.", { actions: [["Achados da auditoria", "Achados da auditoria"]] })],
+  ["volt|voce", (md) => ajuda(md, "Eu sou o Volt ⚡, o assistente do GRD. Leio a base publicada, sem alterar nada, e respondo do seu jeito. Por exemplo:")],
+];
+const COMO = /^(?:como (?:(?:eu|que eu|a gente|que|se|e que) )?(?:faco|faz|posso|consigo|devo|\w+(?:ar|er|ir))\b|onde (?:(?:eu|que|a gente) )?(?:vejo|acho|encontro|fica|ficam|esta|estao|consigo|posso|tem|tenho|\w+(?:ar|er|ir))\b|de que (?:jeito|forma|maneira)\b|(?:qual|em qual|em que|que) (?:a )?(?:tela|area|aba|lugar|menu)\b|tem como\b|da (?:pra|para)\b|e possivel\b|(?:eu )?(?:consigo|posso) )/;
+const COMO_FAZ = [
+  [/\b(?:ausent\w*|pasta renomeada|planilhas? (?:que )?sum\w*)\b/, "Planilhas que sumiram da pasta aparecem em Consolidação › Planilhas ausentes. Lá você decide: confirmar a exclusão, manter os registros ou marcar “Pasta renomeada, verificar”. O programa nunca apaga sozinho.", [["Abrir Consolidação", "#ir:Consolidação"]]],
+  [/\b(?:mudanc\w*|mudou|mudaram|alterac\w*)\b/, "As mudanças de status entre uma base e a anterior ficam em Rastreabilidade › Mudanças de status.", [["Abrir Mudanças de status", "#ir:Rastreabilidade|Mudanças de status"]]],
+  [/\b(?:lote|varias tags|lista de tags|muitas tags)\b/, "Na Central de consulta, abra Consulta em lote: cole a lista de TAGs (ou envie uma planilha) e exporte o resultado.", [["Abrir Central de consulta", "#ir:Central de consulta"]]],
+  [/\b(?:export\w*|baix\w*|download|planilhas?|excel|xlsx)\b/, "Em Exportações você baixa as planilhas por disciplina (Elétrica e Instrumentação) e a consulta completa. Em qualquer tabela (Central de consulta, Pendências, Envio SIGEM e aqui no Volt) o botão Exportar leva exatamente o que está na tela.", [["Abrir Exportações", "#ir:Exportações"]]],
+  [/\b(?:senha)\b/, "Para trocar a senha, abra Minha conta.", [["Abrir Minha conta", "#ir:Minha conta"]]],
+  [/\b(?:emit\w*|emissao|numer\w*|nova grd|criar (?:uma )?grd|gerar (?:uma )?grd)\b/, "A numeração das GRDs fica em Emissões (Registro de GRDs, numerações e histórico).", [["Abrir Emissões", "#ir:Emissões"]]],
+  [/\b(?:consolid\w*|atualiz\w*|publicar)\b/, "A base é consolidada e publicada sozinha a cada 30 minutos em dias úteis. Para rodar na hora, use Consolidação › “Consolidar e publicar agora” (Supervisor ou Administrador com a área Consolidação).", [["Abrir Consolidação", "#ir:Consolidação"]]],
+  [/\b(?:historico|linha do tempo|rastre\w*)\b/, "A Rastreabilidade mostra a linha do tempo de cada TAG: todas as GRDs, revisões, status e comentários. Aqui você também pode digitar a TAG para ver o dossiê.", [["Abrir Rastreabilidade", "#ir:Rastreabilidade"]]],
+  [/\b(?:envi\w*|post\w*|sigem)\b/, "Eu só consulto: não envio nem posto nada. A tela Envio SIGEM lista os aprovados e a situação de cada um na Consulta Geral importada; a postagem é feita no SIGEM, com conferência humana.", [["O que falta enviar", "Aguardando envio SIGEM"], ["Abrir Envio SIGEM", "#ir:Envio SIGEM"]]],
+  [/\b(?:pendenc\w*)\b/, "A tela Pendências lista reprovações, documentos em análise e alertas técnicos, com filtros e exportação. Aqui você pode perguntar “pendências de Elétrica” ou “ranking de pendências”.", [["Ranking de pendências", "Ranking de pendências"], ["Abrir Pendências", "#ir:Pendências"]]],
+  [/\b(?:tarefa\w*|atividade\w*|planejamento)\b/, "Atividades, inspeções e metas ficam em Planejamento. Aqui você pode perguntar “minhas atividades” ou “carga da equipe”.", [["Minhas atividades", "Minhas atividades"], ["Abrir Planejamento", "#ir:Planejamento"]]],
+  [/\b(?:grafico\w*|indicador\w*|dashboard|painel)\b/, "Os gráficos da situação atual estão na Visão geral; o histórico diário fica em Indicadores. Aqui você pode pedir “painel executivo” ou “evolução últimos 30 dias”.", [["Abrir Visão geral", "#ir:Visão geral"], ["Abrir Indicadores", "#ir:Indicadores"]]],
+  [/\b(?:consult\w*|pesquis\w*|busc\w*|procur\w*|localiz\w*|achar|acho|encontr\w*)\b/, "Pode perguntar direto aqui: digite a TAG, a GRD (“GRD 357”) ou a NF (“NF 49111”). Para filtrar e exportar, use a Central de consulta; para muitas TAGs de uma vez, a Consulta em lote dela.", [["Abrir Central de consulta", "#ir:Central de consulta"]]],
+];
+const RESPOSTAS = [
+  [new RegExp(`^(?:${GREETING})(?: (?:volt|tudo (?:bem|bom|certo|joia|tranquilo)|como (?:vai|voce esta|vc esta|esta|vai voce)|beleza|blz|e ai))*$`), (md) => {
+    const nome = nomeDe(md.user);
+    return pronta(md, `${saudacao()}${nome ? ", " + nome : ""}! Tudo certo por aqui ⚡ Pergunte do seu jeito sobre a base, por exemplo:`, { actions: [["Painel executivo", "Painel executivo"], ["Resumo geral", "Resumo geral"], ["O que falta enviar ao SIGEM?", "Aguardando envio SIGEM"]] });
+  }],
+  [/^(?:muito )?(?:obrigad[oa]|obg|brigad[oa]|valeu|vlw|agradec\w*|thanks|tmj|show(?: de bola)?|top|perfeito|otimo|excelente|massa|legal|beleza|blz|ok|okay|certo|entendi|entendido|ah ta|ta bom|ta|joia|boa|parabens|bom trabalho|muito bom|mandou bem)(?: (?:volt|demais|mesmo|muito|ajudou|pela ajuda|cara|ta|valeu|obrigad[oa]))*$/,
+    (md) => pronta(md, "De nada! 😊 Se precisar de mais alguma coisa, é só perguntar.")],
+  [/^(?:tchau|ate (?:mais|logo|amanha|depois)|falou|flw|bye|fui)\b/, (md) => pronta(md, `Até mais${nomeDe(md.user) ? ", " + nomeDe(md.user) : ""}! ⚡`)],
+  [/\b(?:burr[oa]|inutil|ignorante|idiota|lerd[oa]|nao (?:sabe|entende) nada|nao serve (?:pra|para) nada)\b/, (md) => ajuda(md, "Poxa! 😅 Ainda estou aprendendo. Tente de outro jeito. Estes são os assuntos que eu já sei responder:")],
+  [new RegExp(`^(?:${GREETING} )?(?:${HELP}|o que (?:eu )?(?:posso|consigo) (?:te )?perguntar|que perguntas (?:eu )?(?:posso|consigo) fazer|me ajuda|preciso de ajuda|o que voce sabe|qual (?:e )?(?:o )?seu nome|como (?:voce|vc) se chama|(?:voce|vc) e (?:um |uma )?(?:robo|ia|bot|humano|pessoa|inteligencia artificial|chatgpt|gpt|inteligente))$`),
+    (md) => ajuda(md, "Eu sou o Volt ⚡, o assistente do GRD. Não uso IA externa: calculo as respostas aqui no navegador, lendo a base publicada, sem alterar nada. Pergunte do seu jeito, por exemplo:")],
+  [/(?:^| )piadas?(?: |$)/, (md) => pronta(md, "Sou melhor com relatórios do que com piadas 😅 Mas posso te mostrar como está a base agora.", { actions: [["Resumo geral", "Resumo geral"]] })],
+  [/^(?:que|qual) (?:dia|data) (?:e )?(?:hoje)?$|^(?:que|quantas) horas (?:sao|e)$|^hoje e que dia$|^que dia e hoje$/, (md) => { const d = new Date(); return pronta(md, `Hoje é ${d.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}, ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.`); }],
+  [/\b(?:quando|que horas|que dia|data|hora)\b.*\b(?:base|dados|consolid\w*|publica\w*|atualiz\w*)\b|\b(?:base|dados|informac\w*)\b.*\b(?:de quando|atualizad\w*|recentes?)\b|^(?:ultima|ultimo) (?:atualizacao|consolidacao|publicacao)$|^(?:ta|esta|estao|sao) atualizad\w*/,
+    (md) => pronta(md, `Os dados que eu uso são da consolidação de ${fmtData(md.m.last_run || md.m.consulta.loaded_at)}. A consolidação roda sozinha a cada 30 minutos em dias úteis; quando sai uma base mais nova, aparece “Base nova disponível” no alto do Assistente.`, {
+      source: fonteBase(md), insights: md.publication_pending ? [["warning", "Publicação", "A última consolidação indicou publicação pendente. Confira o Diagnóstico da base."]] : [],
+      actions: [["Diagnóstico da base", "Diagnóstico da base"]] })],
+  [/^(?:o que|oque) (?:mudou|foi alterado|alterou|tem de novo|ha de novo)\b|^(?:teve|houve|tem) (?:alguma )?(?:mudanca|alteracao|novidade)s?\b|^novidades?$/,
+    (md) => pronta(md, "As mudanças de status entre uma base e a anterior ficam em Rastreabilidade › Mudanças de status.", { actions: [["Abrir Mudanças de status", "#ir:Rastreabilidade|Mudanças de status"], ["Evolução últimos 7 dias", "Evolução últimos 7 dias"]] })],
+  [/^quant[ao]s (?:tags|equipamentos)(?: (?:distint[ao]s|diferentes|unic[ao]s))?(?: (?:tem|existem|ha|temos|possui))?(?: (?:na|no) (?:base|sistema|projeto))?(?: (?:de|da|na|em) (eletrica|instrumentacao))?$/, (md, m) => {
+    const disc = m[1] === "eletrica" ? ELE : m[1] === "instrumentacao" ? INS : "";
+    const rs = md.records.filter((x) => !disc || R.disc(x) === disc), tags = new Set(rs.map((x) => tagKey(x.tag)).filter(Boolean));
+    const docs = disc ? somaObj((md.m.status_by_folder || {})[disc]) : md.totals.documents || somaObj(md.m.status_counts);
+    return pronta(md, `Há ${fmtN(tags.size)} TAGs distintas${disc ? " em " + DISC_NAME[disc] : " na base"}, em ${fmtN(docs)} documentos (última GRD de cada um) e ${fmtN(rs.length)} registros de conferência.`, { source: fonteBase(md), actions: [["Resumo geral", "Resumo geral"]] });
+  }],
+];
+function automatica(md, question) {
+  const c = limparPergunta(question);
+  if (!c || /\d/.test(c)) return null;
+  for (const [re, fn] of RESPOSTAS) { const m = re.exec(c); if (m) return fn(md, m); }
+  for (const [termo, fn] of CONCEITOS) if (conceito(termo).test(c)) return fn(md);
+  if (COMO.test(c) || /^(?:quero |preciso |gostaria de )?(?:exportar|baixar)\b/.test(c)) {
+    for (const [re, texto, acoes] of COMO_FAZ) if (re.test(c)) return pronta(md, texto, { actions: acoes });
+  }
+  return null;
+}
+
 // ---------------- resposta completa (assistente.answer) ----------------
 export function responder(md, question, previous) {
+  const auto = automatica(md, question);
+  if (auto) return auto;
+  const q = marcarTags(question, md);
   let r;
-  try { r = parse(question, previous); } catch (e) {
+  try { r = parse(q, previous); } catch (e) {
     if (!(e instanceof Recusa)) throw e;
-    const sug = e.sugestoes.length ? e.sugestoes : suggest(question);
-    const unknown = (() => { try { return analyze(question)[1]; } catch { return []; } })();
+    const sim = parecidasNaPergunta(md, q);
+    const sug = [...sim.map((t) => [`TAG ${t}`, `TAG ${t}`]), ...(e.sugestoes.length ? e.sugestoes : suggest(q))].slice(0, sim.length ? 4 : 3);
+    const unknown = (() => { try { return analyze(q)[1]; } catch { return []; } })();
     let advice = "Escolha uma das sugestões abaixo ou reformule a pergunta.";
     if (unknown.length && !e.sugestoes.length) advice = `Termos não interpretados com segurança: ${unknown.slice(0, 4).join(", ")}. ` + advice;
-    return answer(md, null, e.message, [], [], { source: `Base publicada: ${md.m.consulta.loaded_at}`, advice, unavailable: true, actions: sug.slice(0, 3) });
+    const texto = sim.length && !e.sugestoes.length ? `Não encontrei esse código exatamente como TAG. Você quis dizer ${lista(sim.map((t) => "“" + t + "”"))}?` : e.message;
+    return answer(md, null, texto, [], [], { source: `Base publicada: ${md.m.consulta.loaded_at}`, advice, unavailable: true, actions: sug });
   }
-  return interpretar(execution(md, r), question);
+  return interpretar(completar(md, r, execution(md, r)), q);
 }
 export function interpretar(a, question) {
   if (!a.request || a.unavailable) return a;
-  let detail = describe(a.request);
-  const fixes = (() => { try { return analyze(question)[2]; } catch { return []; } })();
+  let detail = describe(a.request), fixes = [], ignorados = [];
+  try { const [sl, unknown, fx] = analyze(question); fixes = fx; if (unknown.length && tolerado(sl, unknown)) ignorados = unknown; } catch { /* só o resumo */ }
   if (fixes.length) detail += "  •  corrigido: " + fixes.slice(0, 3).map(([w, c]) => `${w} → ${c}`).join(", ");
+  if (ignorados.length) detail += "  •  ignorei: " + ignorados.join(", ");
   return { ...a, insights: [["interpret", "Entendi como", detail], ...a.insights] };
 }
 export const CATALOGO = [
