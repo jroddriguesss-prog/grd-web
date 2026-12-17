@@ -3785,11 +3785,20 @@ async function apagarConversas(id = null) {
   if (!id || conversa?.id === id) conversa = novaConversa();
 }
 // Linhas de uma resposta guardada sem elas: refaz a mesma pergunta, no mesmo contexto, com a base atual.
+// Contexto de uma pergunta = a última consulta válida antes dela. Respostas prontas ("obrigado", "o que é GRD?")
+// não contam: depois delas, "e de Elétrica?" continua valendo para a consulta anterior.
+function contextoAntes(turns, k) {
+  for (let i = k - 1; i >= 0; i--) {
+    const a = turns[i].answer;
+    if (a?.auto) continue;
+    return a && a.request && !a.unavailable ? a.request : null;
+  }
+  return null;
+}
 async function linhasDoTurno(k) {
   const t = conversa.turns[k], a = t.answer;
   if (Array.isArray(a.rows)) return a;
-  const ant = k > 0 ? conversa.turns[k - 1].answer : null;
-  const prev = ant && ant.request && !ant.unavailable ? ant.request : null;
+  const prev = contextoAntes(conversa.turns, k);
   carregando("Recalculando a tabela com a base publicada…");
   try {
     const novo = Assist.responder(await modeloAssistente(t.question, prev), t.question, prev);
@@ -3810,7 +3819,8 @@ const ICONE_ANALISE = { "Painel executivo": "painel", "Mapa documental": "mapa",
   "Reprovações repetidas": "repetir", "Evolução histórica": "tendencia", "Minhas atividades": "tarefa", "Carga da equipe": "equipe" };
 // Poucas perguntas diretas de exemplo, diferentes das análises dos cartões. Aparecem com a conversa vazia;
 // depois, cada resposta já traz as próximas perguntas sugeridas.
-const PERGUNTAS_EXEMPLO = ["Resumo geral", "Comparar Elétrica e Instrumentação", "Aguardando envio SIGEM", "Comentários de reprovação"];
+const PERGUNTAS_EXEMPLO = ["Resumo geral", "O que falta aprovar?", "Aguardando envio SIGEM", "Qual a última GRD?", "O que é AP/RP?"];
+const podeAbrir = (area) => area === "Minha conta" || disponivel(area);
 // Texto de exemplo da caixa de pergunta (no celular e no balão do Volt, curto, para caber).
 const phPergunta = (tag, curto = innerWidth <= 520) => (curto ? (tag ? "Digite a TAG…" : "Pergunte ao Volt…")
   : tag ? "Digite a TAG e tecle Enter para consultar" : "Pergunte ao Volt do seu jeito, ex.: quantos reprovados tem na instrumentação?");
@@ -3878,7 +3888,9 @@ function montarConversa(raiz, { balao = false, aoDesenhar = null } = {}) {
     const met = (a.metrics || []).length ? `<div class="metricas">${a.metrics.map(([n, v]) => `<div class="metrica"><span class="mudo">${esc(n)}</span><b>${esc(typeof v === "number" ? fmt(v) : v)}</b></div>`).join("")}</div>` : "";
     const maxB = Math.max(1, ...(a.bars || []).map((b) => (b.length === 3 ? b[2] : b[1]) || 0));
     const bars = (a.bars || []).length ? `<div class="barras-as">${a.bars.slice(0, 12).map((b) => { const v = b[1] || 0, tot = b.length === 3 ? b[2] : maxB; return `<div class="ba"><span>${esc(b[0])}</span><div class="trilho"><div style="width:${100 * v / Math.max(1, tot)}%;background:${COR.amber}"></div></div><b>${fmt(v)}${b.length === 3 ? " • " + pct(v, tot) : ""}</b></div>`; }).join("")}</div>` : "";
-    const acts = (a.actions || []).map(([l, p]) => `<button class="chip-ex" data-p="${esc(p)}">${esc(l)}</button>`).join("");
+    // "#ir:Área|aba" abre uma tela (respostas prontas do Volt); some quando o perfil não tem a área.
+    const acts = (a.actions || []).filter(([, p]) => !String(p).startsWith("#ir:") || podeAbrir(String(p).slice(4).split("|")[0]))
+      .map(([l, p]) => `<button class="chip-ex" data-p="${esc(p)}">${String(p).startsWith("#ir:") ? ico("expandir") : ""}${esc(l)}</button>`).join("");
     const nLinhas = Array.isArray(a.rows) ? a.rows.length : Number(a.count) || 0;
     // No balão, a tabela abre na tela cheia (cabe melhor); exportar funciona dos dois lugares.
     const ver = balao ? `<button class="btn" data-ver="${idx}" title="Abre a tabela no Assistente Inteligente, em tela cheia">${ico("expandir")}Ver tabela</button>` : `<button class="btn" data-ver="${idx}">Ver tabela</button>`;
@@ -3930,7 +3942,13 @@ function montarConversa(raiz, { balao = false, aoDesenhar = null } = {}) {
       try { a = await linhasDoTurno(Number(b.dataset.expAs)); } catch (e) { aviso("Não foi possível montar a tabela: " + e.message); return; }
       exportarExcel("Assistente", a.headers, a.rows, (r) => r.map((v) => v ?? ""), [["Pergunta ao assistente", conversa.turns[Number(b.dataset.expAs)]?.question ?? ""]]);
     }));
-    chat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => perguntar(b.dataset.p)));
+    chat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => {
+      const p = b.dataset.p;
+      if (!p.startsWith("#ir:")) { perguntar(p); return; }
+      const [area, aba] = p.slice(4).split("|");
+      if (balao) fecharVolt(false);
+      irPara(area, aba ? { aba } : {});
+    }));
   };
   const render = () => {
     vista++; emHist = false;
@@ -3959,8 +3977,7 @@ function montarConversa(raiz, { balao = false, aoDesenhar = null } = {}) {
     if (/ $/.test(texto) || texto === "Dossiê TAG") { campo.value = texto.trim() + " "; campo.focus(); return false; }
     // Contexto = consulta válida da última pergunta (chat_history.context do app).
     const conv = conversa;
-    const ultimo = conv.turns.length ? conv.turns[conv.turns.length - 1].answer : null;
-    const prev = ultimo && ultimo.request && !ultimo.unavailable ? ultimo.request : null;
+    const prev = contextoAntes(conv.turns, conv.turns.length);
     let ok = false;
     voltConsulta = { texto, conv };
     if (digitado !== null) campo.value = "";
