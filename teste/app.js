@@ -1324,8 +1324,7 @@ function ligarCopiar(cab, celulas, vis) {
   const um = $("copiar-tax"), todos = $("copiar-lista");
   if (!um || !todos) return () => {};
   const col = cab.findIndex((h) => /^taxonomia/i.test(h));
-  const proprio = !!$("c-copiar");   // a Central de consulta já tem o seu botão
-  um.hidden = col < 0 || proprio; todos.hidden = col < 0;
+  um.hidden = col < 0; todos.hidden = col < 0;   // na Central de consulta também (o de baixo, junto das ações, continua)
   if (col < 0) return () => {};
   const taxDe = (x) => String(celulas(x)[col]?.[0] ?? "").trim();
   todos.disabled = !vis.length;
