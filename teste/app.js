@@ -3098,7 +3098,7 @@ const NOME_PEDIDO = { consolidar: "Consolidação", backup_criar: "Backup", back
   plan_salvar: "Atividade do planejamento", plan_comentar: "Comentário no planejamento", plan_lido: "Avisos do planejamento",
   auto_plano: "Agendamento de automação", auto_executar: "Execução de automação", auto_cancelar: "Cancelamento de automação",
   auto_email: "Envio por e-mail", auto_teste: "E-mail de teste", conferencia: "Visualizar conferência",
-  exportar_disciplina: "Exportação por disciplina" };
+  exportar_disciplina: "Exportação por disciplina", ausente_decidir: "Planilha ausente" };
 const nomePedido = (t) => NOME_PEDIDO[t] || t;
 
 // Envia o pedido e acompanha, mostrando a etapa informada pelo notebook. Consolidação pode levar
@@ -3447,19 +3447,62 @@ async function desenharConsolidacao() {
       <div><button class="btn primario" id="consolidar" ${pode ? "" : "disabled"}>${ico("refresh")}Consolidar e publicar agora</button>
       ${pode ? "" : '<span class="mudo" style="margin-left:8px">Somente Supervisor ou Administrador com a área Consolidação.</span>'}</div>
     </div>
+    <div class="superficie bloco" style="min-height:0;gap:8px" id="ausentes"></div>
     <div class="superficie bloco" style="min-height:0"><h3 class="sec">Execuções recentes no notebook</h3>
       ${c ? `<div class="tabela-caixa"><table><thead><tr><th>Início</th><th>Modo</th><th>Situação</th></tr></thead><tbody>${(c.execucoes || []).map((e) => `<tr><td>${quando(e[0])}</td><td>${esc(e[1])}</td><td>${esc(e[2] || "—")}</td></tr>`).join("")}</tbody></table></div>` : '<div class="mudo">Ainda sem cópia enviada pelo notebook.</div>'}
     </div>
     <div class="superficie bloco" style="min-height:0"><h3 class="sec">Resumo da última consolidação</h3>
       <pre class="detalhe" style="display:block">${esc(Object.entries(res).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("\n") || "—")}</pre></div></div>`;
   ligarConteudo();
-  const b = $("consolidar");
-  if (b) b.onclick = async () => {
-    if (!confirm("Consolidar as conferências agora e publicar a base nova na nuvem?")) return;
-    b.disabled = true;
+  const consolidarAgora = async () => {
+    const b = $("consolidar");
+    if (b) b.disabled = true;
     await pedir("consolidar", {}, "Consolidar e publicar agora", async (f) => { if (f.resultado?.publicou) await carregar(); else desenharConsolidacao(); });
     if ($("consolidar")) $("consolidar").disabled = false;
   };
+  const b = $("consolidar");
+  if (b) b.onclick = () => confirm("Consolidar as conferências agora e publicar a base nova na nuvem?") && consolidarAgora();
+  desenharAusentes(c, pode, consolidarAgora);
+}
+
+// Planilhas que sumiram da pasta (AUSENTE PENDENTE): o programa nunca exclui sozinho do banco.
+// Supervisor/Administrador decide uma a uma: confirmar a exclusão (sai na próxima consolidação) ou manter.
+function desenharAusentes(c, pode, consolidarAgora) {
+  const caixa = $("ausentes");
+  if (!caixa) return;
+  const lista = c?.ausentes;
+  const cab = `<div class="linha"><h3 class="sec">Planilhas ausentes</h3><span class="esp"></span><span class="mudo">Nenhum arquivo é apagado: a decisão vale só para os registros guardados no banco.</span></div>`;
+  if (lista === undefined) { caixa.innerHTML = cab + `<div class="mudo">A lista ainda não foi enviada pelo notebook (chega em até 1 minuto depois da atualização da ponte).</div>`; return; }
+  if (lista === null) { caixa.innerHTML = cab + `<div class="mudo">O banco estava ocupado na última leitura do notebook. Recarregue em instantes.</div>`; return; }
+  if (!lista.length) { caixa.innerHTML = cab + `<div class="mudo">✓ Nenhuma conferência ausente: todas as planilhas do banco estão na pasta.</div>`; return; }
+  const pend = lista.filter((a) => !a.decisao).length;
+  const situacao = (a) => !a.decisao ? `<span style="color:${COR.gold}">Aguardando decisão</span>`
+    : a.decisao.acao === "excluir" ? `<span style="color:${COR.red}" title="Sai do banco na próxima consolidação">Excluir (${esc(a.decisao.por)})</span>`
+    : `<span style="color:${COR.green}">Mantida (${esc(a.decisao.por)})</span>`;
+  caixa.innerHTML = cab + `<div class="mudo">${fmt(lista.length)} conferência(s) não encontrada(s) na pasta${pend ? ` • <b style="color:${COR.gold}">${fmt(pend)} aguardando decisão</b>` : ""}. Antes de confirmar, veja se a planilha não foi só renomeada, movida ou apagada sem querer (lixeira do OneDrive na web). Pasta renomeada ou movida é limpa sozinha. "Excluir" sai do banco na próxima consolidação; "Mantida" continua na base com a última leitura.</div>
+    <div class="tabela-caixa"><table><thead><tr><th>Pasta da GRD</th>${pode ? "<th>Decisão</th>" : ""}<th>Situação</th><th>Registros</th><th>Pasta na origem</th></tr></thead><tbody>
+    ${lista.map((a, i) => `<tr title="${esc(a.relative)}"><td>${esc(a.grd)}</td>
+      ${pode ? `<td style="white-space:nowrap">${a.decisao ? `<button class="btn" data-aus="${i}" data-acao="desfazer">Desfazer</button>`
+        : `<button class="btn" data-aus="${i}" data-acao="excluir" style="border-color:${COR.red}">Confirmar exclusão</button> <button class="btn" data-aus="${i}" data-acao="manter">Manter registros</button>`}</td>` : ""}
+      <td>${situacao(a)}</td><td>${fmt(a.registros)}</td><td>${a.pasta_existe ? "Existe (só a planilha sumiu)" : "Não existe mais"}</td></tr>`).join("")}
+    </tbody></table></div>
+    ${pode ? "" : '<div class="mudo">Somente Supervisor ou Administrador decide sobre planilhas ausentes.</div>'}`;
+  caixa.querySelectorAll("[data-aus]").forEach((bt) => (bt.onclick = async () => {
+    const a = lista[Number(bt.dataset.aus)], acao = bt.dataset.acao;
+    const pergunta = acao === "excluir"
+      ? `Confirmar que a conferência foi EXCLUÍDA de propósito?\n\n${a.grd}\n${a.arquivo}\n\nOs ${a.registros} registro(s) dela saem do banco e da base na próxima consolidação (com backup do banco antes). Nenhum arquivo é apagado.`
+      : acao === "manter"
+      ? `Manter os registros de ${a.grd}?\n\nOs ${a.registros} registro(s) continuam na base com a última leitura (documentos ficam como "fonte pendente") e a planilha deixa de aparecer como aguardando decisão.`
+      : `Desfazer a decisão sobre ${a.grd}? Ela volta a aguardar confirmação.`;
+    if (!confirm(pergunta)) return;
+    caixa.querySelectorAll("[data-aus]").forEach((x) => (x.disabled = true));
+    const fim = await pedir("ausente_decidir", { relative: a.relative, acao }, `Planilha ausente: ${a.grd}`, null, 8000);
+    if (fim?.estado === "CONCLUÍDO") {
+      a.decisao = acao === "desfazer" ? null : { acao, por: sessao.usuario, em: new Date().toISOString() };
+      desenharAusentes(c, pode, consolidarAgora);
+      if (acao === "excluir" && confirm("Exclusão confirmada. Consolidar e publicar agora para tirar os registros já? (Senão, sai na próxima consolidação automática, em até 30 minutos nos dias úteis.)")) consolidarAgora();
+    } else caixa.querySelectorAll("[data-aus]").forEach((x) => (x.disabled = false));
+  }));
 }
 
 // ---------------- Planejamento (mesmas regras de planejamento.Board) ----------------
