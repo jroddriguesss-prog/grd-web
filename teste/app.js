@@ -997,8 +997,6 @@ const celulasComplemento = (r, status) => complementos(r, status).map((v) => [v]
 // documento está recusado na última postagem (de outra REV: o texto publicado vem com "REV x:" na frente).
 const statusRecusaEnvio = (d) => (recusado(d.sigem_status) ? d.sigem_status : recusado(d.record.sigem) ? d.record.sigem : "");
 // Coluna que vai só no arquivo exportado (como no app): o comentário da planilha de conferência.
-// Padrão das exportações (pedido do usuário, 17/12/2026): "Comentário" logo depois de "Status atual".
-const MAIS_COMENTARIO = { cab: ["Comentário"], valores: (r) => [r.raw[5] ?? ""], depois: "Status atual" };
 function detalheComplementos(r, status) {
   const x = r.extra || {};
   return (recusado(status) ? "" : "Histórico complementar (não é comentário de recusa atual).\n")
@@ -1767,8 +1765,10 @@ const nfPendencia = (p) => nfDoCaminho(p?.path) || nfDaGrd(p?.grd);
 const nfRegistro = (x) => nfDoCaminho(x?.caminho, false) || nfDaGrd(x?.numero);
 // Vários registros (uma TAG em várias GRDs): todas as NFs, sem repetir.
 const nfsDe = (rs) => [...new Set(rs.map(nfDe).filter(Boolean))].join(", ");
-const CAB_CONSULTA = ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
-const celulasConsulta = (r) => [[grdTxt(r.raw[2])], [nfDe(r)], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[7]], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1],
+// Comentário na própria tabela, logo depois de "Status atual" (pedido do usuário, 17/12/2026); o
+// Exportar filtro sai na mesma ordem da tela.
+const CAB_CONSULTA = ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Comentário", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
+const celulasConsulta = (r) => [[grdTxt(r.raw[2])], [nfDe(r)], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[5] ?? ""], [r.raw[7]], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1],
   [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)];
 function detalheRegistro(r) {
   if (!r) return "Selecione uma ocorrência para ver comentário e origem.";
@@ -1851,7 +1851,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = f
       + (ue ? " • Último envio (GRD mais recente)" : "");
     $("contagem").textContent = `${fmt(lista.length)} registro(s) no filtro • ${fmt(recs.length)} na base${extra}`;
     tabela(CAB_CONSULTA, lista, celulasConsulta, pag, aplicar,
-      (r) => { escolhido = r; $("detalhe").textContent = detalheRegistro(r); acoes(); }, MAIS_COMENTARIO);
+      (r) => { escolhido = r; $("detalhe").textContent = detalheRegistro(r); acoes(); });
     guardarOpcoes("Central de consulta", { termo: $("c-termo").value, grd: $("c-grd").value, nf: $("c-nf").value, soNf, disc: d, status: s, situacao: a, conf, ultRev: ur, ultEnvio: ue, pagina: pag });
   };
   let atraso;
@@ -2138,7 +2138,7 @@ function desenharLote() {
   const mostrar = (pag = 0) => {
     const R = L.resultado, v = (L.visao = $("l-visao").value);
     contar();
-    if (v === "Ocorrências") tabela(CAB_CONSULTA, R ? R.registros : [], celulasConsulta, pag, mostrar, (r) => ($("detalhe").textContent = detalheRegistro(r)), MAIS_COMENTARIO);
+    if (v === "Ocorrências") tabela(CAB_CONSULTA, R ? R.registros : [], celulasConsulta, pag, mostrar, (r) => ($("detalhe").textContent = detalheRegistro(r)));
     else if (v === "Situação atual") tabela(CAB_SITUACAO, R ? R.atual : [], (s) => [[s.base], [s.rev], [s.tag], [s.grd], [nfDaGrd(s.grd)], [s.status, 1], [s.fonte, 1], [String(s.n)]], pag, mostrar,
       (s) => ($("detalhe").textContent = s ? `${s.base}  |  REV ${s.rev}  |  TAG ${s.tag || "—"}\nÚltima GRD: ${s.grd || "—"}  •  Status: ${s.status || "—"}  •  Fonte: ${s.fonte}  •  ${s.n} ocorrência(s) na base\nA situação atual considera a última GRD em toda a base, não só nos filtros.` : "Selecione uma taxonomia."));
     else {
