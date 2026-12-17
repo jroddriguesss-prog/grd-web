@@ -1716,13 +1716,34 @@ const opcoes = (lista, sel) => lista.map((v) => `<option${v === sel ? " selected
 // "Somente última revisão" / "Último envio" e as ações da ocorrência selecionada.
 const DICA_ULT_REV = "Somente a última revisão de cada taxonomia. Compara a REV de cada taxonomia em toda a base antes dos demais filtros. Mantém as ocorrências da revisão escolhida; séries mistas usam a maior GRD quando inequívoca, empates permanecem visíveis.";
 const DICA_ULT_ENVIO = "Somente o último envio de cada taxonomia: vale a GRD mais recente (maior número), mesmo que a REV nela seja menor. Mantém todas as ocorrências dessa GRD.";
-const CAB_CONSULTA = ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
-const celulasConsulta = (r) => [[grdTxt(r.raw[2])], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[7]], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1],
+// Nota fiscal: tirada do caminho da conferência. Pasta de GRD de NF sempre traz "NF" no nome
+// (ex.: "GRD-00357-2026 - RIR- NF-49111", "NF 3194", "(NF-87)", "NF-253.532"). Vale a pasta mais
+// próxima da planilha que cite NF; pontos do número são tirados (253.532 → 253532).
+const RE_NF = /(?<![A-Za-z0-9])NF(?![A-Za-z])\s*[-–:.]?\s*(\d[\d.]*\d|\d)?/i;
+const NF_SEM_NUMERO = "Sem número";
+const cacheNf = new Map();
+function nfDe(r) {
+  const c = caminhoFonte(r);
+  if (!c) return "";
+  if (cacheNf.has(c)) return cacheNf.get(c);
+  const raiz = String(base?.consulta?.root ?? "").replace(/[\\/]+$/, "");
+  const rel = raiz && c.toLowerCase().startsWith(raiz.toLowerCase() + "\\") ? c.slice(raiz.length + 1) : c;
+  const pastas = rel.split(/[\\/]/).slice(0, -1).reverse();
+  let nf = "";
+  for (const p of pastas) {
+    const m = RE_NF.exec(p);
+    if (m) { nf = m[1] ? m[1].replace(/\./g, "") : NF_SEM_NUMERO; break; }
+  }
+  cacheNf.set(c, nf);
+  return nf;
+}
+const CAB_CONSULTA = ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
+const celulasConsulta = (r) => [[grdTxt(r.raw[2])], [nfDe(r)], [r.raw[0]], [r.raw[1]], [r.tag], [r.per_grd, 1], [r.latest, 1], [r.raw[7]], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1],
   [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)];
 function detalheRegistro(r) {
   if (!r) return "Selecione uma ocorrência para ver comentário e origem.";
   const x = r.raw;
-  return `${x[0]}  |  GRD ${grdTxt(x[2])}  |  REV ${x[1] ?? ""}\n`
+  return `${x[0]}  |  GRD ${grdTxt(x[2])}  |  REV ${x[1] ?? ""}${nfDe(r) ? `  |  NF ${nfDe(r)}` : ""}\n`
     + `TAG: ${r.tag || "—"}  •  Status desta GRD: ${r.per_grd || "—"}  •  Status atual: ${r.latest || "—"}  •  SIGEM: ${r.sigem || "—"}\n`
     + textoRevPostada(r) + "\n"
     + `AP: ${x[3] ?? ""} | RP: ${x[4] ?? ""} | Disciplina da pasta: ${x[7] || "—"} | Disciplina da taxonomia: ${x[10] || "—"} | Validação: ${x[11] || "—"}\n`
@@ -1737,7 +1758,7 @@ function guardarOpcoes(area, opcoes) {
   if (!history.state?.grd || history.state.area !== area) return;
   try { history.replaceState({ ...history.state, opcoes }, ""); } catch { /* sem histórico */ }
 }
-function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0, lote = false } = {}) {
+function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = false, disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0, lote = false } = {}) {
   if (lote) return desenharLote();
   const recs = base.consulta.records;
   const discs = ["Todas", ...new Set(recs.map((r) => r.raw[7]).filter(Boolean))];
@@ -1750,9 +1771,11 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
     <div class="superficie filtros" data-tour="filtros" style="padding:8px">
       <label style="flex:4">Pesquisar<input id="c-termo" type="search" placeholder="Taxonomia, TAG ou comentário" value="${esc(termo)}"></label>
       <label style="flex:1">GRD exata<input id="c-grd" type="text" placeholder="ex.: 00405" style="min-width:110px" value="${esc(grd)}"></label>
+      <label style="flex:1" title="Número da nota fiscal, tirado do nome da pasta da GRD (ex.: 49111 ou 253.532)">Nota fiscal<input id="c-nf" type="text" placeholder="ex.: 49111" style="min-width:110px" value="${esc(nf)}"></label>
       <label>Disciplina da pasta<select id="c-disc">${opcoes(discs, disc)}</select></label>
       <label>Status desta GRD<select id="c-status">${opcoes(sts, status || "Todos")}</select></label>
       <label>Status atual<select id="c-atual">${opcoes(atuais, situacao)}</select></label>
+      <label class="chk" title="Somente registros de GRDs de nota fiscal (pasta com &quot;NF&quot; no nome)"><input id="c-sonf" type="checkbox"${marcado(soNf)}>Somente com NF</label>
       <label class="chk"><input id="c-conf" type="checkbox"${marcado(conf)}>Incluir conflitantes</label>
       <label class="chk" title="${esc(DICA_ULT_REV)}"><input id="c-ultrev" type="checkbox"${marcado(ultRev && !ultEnvio)}>Somente última revisão</label>
       <label class="chk" title="${esc(DICA_ULT_ENVIO)}"><input id="c-ultenvio" type="checkbox"${marcado(ultEnvio)}>Último envio</label>
@@ -1786,22 +1809,26 @@ function desenharConsulta({ termo = "", status = "", grd = "", disc = "Todas", s
     const tm = dobrar($("c-termo").value.trim()), g = $("c-grd").value.trim().replace(/^0+/, "");
     const d = $("c-disc").value, s = $("c-status").value, a = $("c-atual").value, conf = $("c-conf").checked;
     const ur = $("c-ultrev").checked, ue = $("c-ultenvio").checked;
+    const nfBusca = $("c-nf").value.trim().replace(/^NF\s*[-:]?\s*/i, "").replace(/\./g, ""), soNf = $("c-sonf").checked;
     const sel = ur || ue ? selecoesDaBase(recs) : null;
     const lista = recs.filter((r) => (!ur || sel.ultRev.has(r)) && (!ue || sel.ultEnvio.has(r))
+      && (!soNf || nfDe(r)) && (!nfBusca || nfDe(r).includes(nfBusca))
       && (conf || !r.conflict) && (d === "Todas" || r.raw[7] === d) && (s === "Todos" || r.per_grd === s) && (a === "Todos" || r.latest === a)
       && (!g || String(r.raw[2]).split(",").some((x) => x.trim().replace(/^0+/, "") === g))
-      && (!tm || dobrar(r.raw[0]).includes(tm) || dobrar(r.tag).includes(tm) || dobrar(r.raw[5]).includes(tm) || dobrar(r.raw[2]).includes(tm)));
-    const extra = (ur ? " • Últimas REV" + (sel.ambiguas.size ? ` • ${fmt(sel.ambiguas.size)} taxonomia(s) com REV ambígua na base` : "") : "")
+      && (!tm || dobrar(r.raw[0]).includes(tm) || dobrar(r.tag).includes(tm) || dobrar(r.raw[5]).includes(tm) || dobrar(r.raw[2]).includes(tm) || (nfDe(r) && nfDe(r).includes(tm))));
+    const nfs = new Set(lista.map(nfDe).filter(Boolean));
+    const extra = (nfBusca || soNf ? ` • ${fmt(nfs.size)} nota(s) fiscal(is)` : "") + (ur ? " • Últimas REV" + (sel.ambiguas.size ? ` • ${fmt(sel.ambiguas.size)} taxonomia(s) com REV ambígua na base` : "") : "")
       + (ue ? " • Último envio (GRD mais recente)" : "");
     $("contagem").textContent = `${fmt(lista.length)} registro(s) no filtro • ${fmt(recs.length)} na base${extra}`;
     tabela(CAB_CONSULTA, lista, celulasConsulta, pag, aplicar,
       (r) => { escolhido = r; $("detalhe").textContent = detalheRegistro(r); acoes(); }, MAIS_COMENTARIO);
-    guardarOpcoes("Central de consulta", { termo: $("c-termo").value, grd: $("c-grd").value, disc: d, status: s, situacao: a, conf, ultRev: ur, ultEnvio: ue, pagina: pag });
+    guardarOpcoes("Central de consulta", { termo: $("c-termo").value, grd: $("c-grd").value, nf: $("c-nf").value, soNf, disc: d, status: s, situacao: a, conf, ultRev: ur, ultEnvio: ue, pagina: pag });
   };
   let atraso;
   $("c-termo").addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(() => aplicar(0), 250); });
   $("c-grd").addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(() => aplicar(0), 250); });
-  ["c-disc", "c-status", "c-atual", "c-conf"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
+  $("c-nf").addEventListener("input", () => { clearTimeout(atraso); atraso = setTimeout(() => aplicar(0), 250); });
+  ["c-disc", "c-status", "c-atual", "c-conf", "c-sonf"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   // Critérios alternativos, como no app: marcar um desmarca o outro.
   $("c-ultrev").addEventListener("change", () => { if ($("c-ultrev").checked) $("c-ultenvio").checked = false; aplicar(0); });
   $("c-ultenvio").addEventListener("change", () => { if ($("c-ultenvio").checked) $("c-ultrev").checked = false; aplicar(0); });
@@ -1825,8 +1852,8 @@ const VISOES_LOTE = ["Ocorrências", "Situação atual", "Não localizados / fil
 const ESTADOS_LOTE = ["ENCONTRADO", "NÃO LOCALIZADO", "EXCLUÍDO PELOS FILTROS", "INVÁLIDO"];
 const CAB_ENTRADAS = ["Linha Excel", "Valor importado", "REV", "Resultado", "Ocorrências no banco", "Ocorrências nos filtros", "Entrada repetida", "Observação"];
 const CAB_SITUACAO = ["Taxonomia sem revisão", "REV", "TAG", "Última GRD", "Status última", "Situação da fonte", "Ocorrências no banco"];
-const CAB_LOTE_EXCEL = ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"];
-const valoresLoteExcel = (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r),
+const CAB_LOTE_EXCEL = ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"];
+const valoresLoteExcel = (r) => [padGrd(r.raw[2]), nfDe(r), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r),
   r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]];
 const FILTROS_LOTE = { disc: "Todas", status: "Todos", situacao: "Todos", conf: false, ultRev: false, ultEnvio: false };
 const loteEstado = { colar: false, arquivo: null, aba: "", coluna: "A", primeira: 2, modo: MODOS_LOTE[0], colRev: "B", colado: "",
@@ -3037,8 +3064,8 @@ function desenharExportacoes() {
     ["Exportações", "Elétrica", "Todas as ocorrências da pasta Elétrica, incluindo Telecom de origem elétrica.", "Consolidado_Eletrica", () => exportarDisciplina("ELÉTRICA"), "ELÉTRICA"],
     ["Exportações", "Instrumentação", "Todas as ocorrências da pasta Instrumentação, incluindo Telecom de origem instrumentação.", "Consolidado_Instrumentacao", () => exportarDisciplina("INSTRUMENTAÇÃO"), "INSTRUMENTAÇÃO"],
     ["Central de consulta", "Consulta completa", "Todos os registros da base publicada, com as colunas da Central de consulta.", "Consulta_completa", () => exportarExcel("Consulta_completa",
-      ["GRD", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
-      (r) => [padGrd(r.raw[2]), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]], completa)],
+      ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
+      (r) => [padGrd(r.raw[2]), nfDe(r), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]], completa)],
     ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarExcel("Pendencias",
       ["Categoria", "Disciplina", "GRD", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], pendenciasFinais().lista, (p) => [p.category, p.discipline, p.grd, p.tax, p.tag, p.status, p.comment, p.detail], completa)],
     ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarExcel("Envio_SIGEM",
