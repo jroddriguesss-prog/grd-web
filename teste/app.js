@@ -3476,14 +3476,22 @@ function desenharAusentes(c, pode, consolidarAgora) {
   if (lista === null) { caixa.innerHTML = cab + `<div class="mudo">O banco estava ocupado na última leitura do notebook. Recarregue em instantes.</div>`; return; }
   if (!lista.length) { caixa.innerHTML = cab + `<div class="mudo">✓ Nenhuma conferência ausente: todas as planilhas do banco estão na pasta.</div>`; return; }
   const pend = lista.filter((a) => !a.decisao).length;
+  const verif = lista.filter((a) => a.decisao?.acao === "verificar").length;
   const situacao = (a) => !a.decisao ? `<span style="color:${COR.gold}">Aguardando decisão</span>`
     : a.decisao.acao === "excluir" ? `<span style="color:${COR.red}" title="Sai do banco na próxima consolidação">Excluir (${esc(a.decisao.por)})</span>`
+    : a.decisao.acao === "verificar" ? `<span style="color:${COR.blue}" title="Registros continuam no banco até a decisão final">Pasta renomeada, verificar (${esc(a.decisao.por)})</span>`
     : `<span style="color:${COR.green}">Mantida (${esc(a.decisao.por)})</span>`;
-  caixa.innerHTML = cab + `<div class="mudo">${fmt(lista.length)} conferência(s) não encontrada(s) na pasta${pend ? ` • <b style="color:${COR.gold}">${fmt(pend)} aguardando decisão</b>` : ""}. Antes de confirmar, veja se a planilha não foi só renomeada, movida ou apagada sem querer (lixeira do OneDrive na web). Pasta renomeada ou movida é limpa sozinha. "Excluir" sai do banco na próxima consolidação; "Mantida" continua na base com a última leitura.</div>
+  const botoes = (a, i) => {
+    const excluir = `<button class="btn" data-aus="${i}" data-acao="excluir" style="border-color:${COR.red}">Confirmar exclusão</button>`;
+    const manter = `<button class="btn" data-aus="${i}" data-acao="manter">Manter registros</button>`;
+    const desfazer = `<button class="btn" data-aus="${i}" data-acao="desfazer">Desfazer</button>`;
+    if (!a.decisao) return `${excluir} ${manter} <button class="btn" data-aus="${i}" data-acao="verificar">Pasta renomeada, verificar</button>`;
+    return a.decisao.acao === "verificar" ? `${excluir} ${manter} ${desfazer}` : desfazer;
+  };
+  caixa.innerHTML = cab + `<div class="mudo">${fmt(lista.length)} conferência(s) não encontrada(s) na pasta${pend ? ` • <b style="color:${COR.gold}">${fmt(pend)} aguardando decisão</b>` : ""}${verif ? ` • <b>${fmt(verif)} para verificar</b>` : ""}. Antes de confirmar, veja se a planilha não foi só renomeada, movida ou apagada sem querer (lixeira do OneDrive na web). Pasta renomeada ou movida é limpa sozinha. "Excluir" sai do banco na próxima consolidação; "Mantida" continua na base com a última leitura; "Pasta renomeada, verificar" só marca para conferir depois (nada sai do banco).</div>
     <div class="tabela-caixa"><table><thead><tr><th>Pasta da GRD</th>${pode ? "<th>Decisão</th>" : ""}<th>Situação</th><th>Registros</th><th>Pasta na origem</th></tr></thead><tbody>
     ${lista.map((a, i) => `<tr title="${esc(a.relative)}"><td>${esc(a.grd)}</td>
-      ${pode ? `<td style="white-space:nowrap">${a.decisao ? `<button class="btn" data-aus="${i}" data-acao="desfazer">Desfazer</button>`
-        : `<button class="btn" data-aus="${i}" data-acao="excluir" style="border-color:${COR.red}">Confirmar exclusão</button> <button class="btn" data-aus="${i}" data-acao="manter">Manter registros</button>`}</td>` : ""}
+      ${pode ? `<td style="white-space:nowrap">${botoes(a, i)}</td>` : ""}
       <td>${situacao(a)}</td><td>${fmt(a.registros)}</td><td>${a.pasta_existe ? "Existe (só a planilha sumiu)" : "Não existe mais"}</td></tr>`).join("")}
     </tbody></table></div>
     ${pode ? "" : '<div class="mudo">Somente Supervisor ou Administrador decide sobre planilhas ausentes.</div>'}`;
@@ -3493,6 +3501,8 @@ function desenharAusentes(c, pode, consolidarAgora) {
       ? `Confirmar que a conferência foi EXCLUÍDA de propósito?\n\n${a.grd}\n${a.arquivo}\n\nOs ${a.registros} registro(s) dela saem do banco e da base na próxima consolidação (com backup do banco antes). Nenhum arquivo é apagado.`
       : acao === "manter"
       ? `Manter os registros de ${a.grd}?\n\nOs ${a.registros} registro(s) continuam na base com a última leitura (documentos ficam como "fonte pendente") e a planilha deixa de aparecer como aguardando decisão.`
+      : acao === "verificar"
+      ? `Marcar ${a.grd} como "Pasta renomeada, verificar"?\n\nNada sai do banco: os ${a.registros} registro(s) continuam na base e a planilha segue no alerta até alguém conferir e confirmar a exclusão ou manter.`
       : `Desfazer a decisão sobre ${a.grd}? Ela volta a aguardar confirmação.`;
     if (!confirm(pergunta)) return;
     caixa.querySelectorAll("[data-aus]").forEach((x) => (x.disabled = true));
