@@ -997,7 +997,8 @@ const celulasComplemento = (r, status) => complementos(r, status).map((v) => [v]
 // documento está recusado na última postagem (de outra REV: o texto publicado vem com "REV x:" na frente).
 const statusRecusaEnvio = (d) => (recusado(d.sigem_status) ? d.sigem_status : recusado(d.record.sigem) ? d.record.sigem : "");
 // Coluna que vai só no arquivo exportado (como no app): o comentário da planilha de conferência.
-const MAIS_COMENTARIO = { cab: ["Comentário"], valores: (r) => [r.raw[5] ?? ""] };
+// Padrão das exportações (pedido do usuário, 17/12/2026): "Comentário" logo depois de "Status atual".
+const MAIS_COMENTARIO = { cab: ["Comentário"], valores: (r) => [r.raw[5] ?? ""], depois: "Status atual" };
 function detalheComplementos(r, status) {
   const x = r.extra || {};
   return (recusado(status) ? "" : "Histórico complementar (não é comentário de recusa atual).\n")
@@ -1394,8 +1395,12 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
   if (exp) {
     exp.hidden = !podeExportar();
     exp.disabled = !vis.length;
-    exp.onclick = () => exportarExcel(exp.dataset.nome || "GRD", mais ? [...cab, ...mais.cab] : cab, vis,
-      mais ? (x) => [...celulas(x).map((c) => c[0]), ...mais.valores(x)] : (x) => celulas(x).map((c) => c[0]), descreverFiltros(cab, est));
+    // Colunas só do Excel (ex.: Comentário): entram logo depois de mais.depois (padrão do usuário,
+    // 17/12/2026: Comentário depois de "Status atual"); sem essa coluna na tela, vão para o fim.
+    const pos = mais ? (mais.depois && cab.includes(mais.depois) ? cab.indexOf(mais.depois) + 1 : cab.length) : cab.length;
+    const juntar = (a, b) => [...a.slice(0, pos), ...b, ...a.slice(pos)];
+    exp.onclick = () => exportarExcel(exp.dataset.nome || "GRD", mais ? juntar(cab, mais.cab) : cab, vis,
+      mais ? (x) => juntar(celulas(x).map((c) => c[0]), mais.valores(x)) : (x) => celulas(x).map((c) => c[0]), descreverFiltros(cab, est));
   }
   selCopiar(null);
   aoSelecionar(null);
@@ -1877,9 +1882,11 @@ const VISOES_LOTE = ["Ocorrências", "Situação atual", "Não localizados / fil
 const ESTADOS_LOTE = ["ENCONTRADO", "NÃO LOCALIZADO", "EXCLUÍDO PELOS FILTROS", "INVÁLIDO"];
 const CAB_ENTRADAS = ["Linha Excel", "Valor importado", "REV", "Resultado", "Ocorrências no banco", "Ocorrências nos filtros", "Entrada repetida", "Observação"];
 const CAB_SITUACAO = ["Taxonomia sem revisão", "REV", "TAG", "Última GRD", "Nota fiscal", "Status última", "Situação da fonte", "Ocorrências no banco"];
-const CAB_LOTE_EXCEL = ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"];
-const valoresLoteExcel = (r) => [padGrd(r.raw[2]), nfDe(r), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r),
-  r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]];
+// Mesmas colunas da Central de consulta, com o Comentário logo depois de "Status atual" (padrão de
+// todas as exportações). Usado também por Exportações › Consulta completa.
+const CAB_LOTE_EXCEL = ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Comentário", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS];
+const valoresLoteExcel = (r) => [padGrd(r.raw[2]), nfDe(r), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[5] ?? "", r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r),
+  r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem)];
 const FILTROS_LOTE = { disc: "Todas", status: "Todos", situacao: "Todos", conf: false, ultRev: false, ultEnvio: false };
 const loteEstado = { colar: false, arquivo: null, aba: "", coluna: "A", primeira: 2, modo: MODOS_LOTE[0], colRev: "B", colado: "",
   visao: VISOES_LOTE[0], filtros: { ...FILTROS_LOTE }, resultado: null, assinatura: "" };
@@ -2513,8 +2520,8 @@ function desenharPendencias({ categoria = "Operacionais" } = {}) {
         + ret.map((p) => `${p.tax} | REV ${Array.isArray(p.identity) ? p.identity[1] ?? "—" : "—"} | reprovado na GRD ${p.grd}\n   → ${p.aprovadoEm}`).join("\n");
       $("detalhe").scrollIntoView({ behavior: "smooth", block: "nearest" });
     };
-    tabela(["Categoria", "Disciplina", "GRD", "Nota fiscal", "TAG", "Status", "Taxonomia completa", "Comentário"], lista,
-      (p) => [[p.category], [p.discipline], [p.grd], [nfPendencia(p)], [p.tag || String(p.path || "").split(/[\\/]/).pop()], [p.status, 1], [p.tax], [p.comment]],
+    tabela(["Categoria", "Disciplina", "GRD", "Nota fiscal", "Taxonomia completa", "TAG", "Status", "Comentário"], lista,
+      (p) => [[p.category], [p.discipline], [p.grd], [nfPendencia(p)], [p.tax], [p.tag || String(p.path || "").split(/[\\/]/).pop()], [p.status, 1], [p.comment]],
       pag, aplicar,
       (p) => {
         selecionada = p; barra();
@@ -2571,7 +2578,8 @@ function desenharSigem({ estado = "Todos" } = {}) {
       (x) => [[x.record.raw[0]], [x.record.raw[1]], [padGrd(x.record.raw[2])], [nfDe(x.record)], [x.record.tag], [x.record.raw[7]], [x.state, 1], [x.sigem_status], [revPostada(x.record)], [x.reason], [fonteExibida(x.record)], [liberacao(x)], [x.evidence_line ?? ""], [x.record.extra?.sgp?.text ?? ""], ...celulasComplemento(x.record, stRecusa(x))],
       pag, aplicar,
       (x) => ($("detalhe").textContent = x ? `${liberacao(x)} | ${x.reason || "—"}\n${x.record.raw[0]} | REV ${x.record.raw[1]} | GRD ${padGrd(x.record.raw[2])}${nfDe(x.record) ? ` | NF ${nfDe(x.record)}` : ""}\nSIGEM: ${x.sigem_status || "—"}  •  Linha: ${x.evidence_line ?? "—"}  •  SGP: ${x.record.extra?.sgp?.text || "—"}\n${textoRevPostada(x.record)}\nArquivo original: ${fonteExibida(x.record)}\n${detalheComplementos(x.record, stRecusa(x))}` : "Selecione um item. A situação reflete a Consulta Geral importada, não acesso ao SIGEM ao vivo."),
-      { cab: ["Comentário"], valores: (x) => [x.record.raw[5] ?? ""] });
+      // Fila do SIGEM não tem "Status atual": o Comentário vem depois do status desta tela.
+      { cab: ["Comentário"], valores: (x) => [x.record.raw[5] ?? ""], depois: "Status SIGEM desta REV" });
   };
   ["s-estado", "s-disc"].forEach((id) => $(id).addEventListener("change", () => aplicar(0)));
   comAtraso($("s-termo"), () => aplicar(0));
@@ -2612,8 +2620,8 @@ function desenharMudancas() {
       && (d === "Todas" || x.pasta === d) && (!tm || dobrar([x.tag, x.tax, x.grdDe, x.grdPara, x.comentario, x.de, x.para, nfDaGrd(x.grdPara || x.grdDe)].join(" ")).includes(tm)));
     const cont = {}; itens.forEach((x) => (cont[x.tipo] = (cont[x.tipo] || 0) + 1));
     $("contagem").textContent = contra ? `${fmt(lista.length)} no filtro • desde ${quandoLocal(contra.criada_em)}: ${TIPOS_MUDANCA.map((k) => `${k.toLowerCase()} ${fmt(cont[k] || 0)}`).join(" • ")}` : "";
-    tabela(["Tipo", "TAG", "Taxonomia", "REV", "Disciplina", "Antes", "Agora", "GRD antes", "GRD agora", "Nota fiscal", "Comentário"], lista,
-      (x) => [[x.tipo], [x.tag], [x.tax], [x.rev], [x.disc], [x.de || "—", 1], [x.para || "—", 1], [x.grdDe], [x.grdPara], [nfDaGrd(x.grdPara || x.grdDe)], [x.comentario]],
+    tabela(["Tipo", "TAG", "Taxonomia", "REV", "Disciplina", "Antes", "Agora", "Comentário", "GRD antes", "GRD agora", "Nota fiscal"], lista,
+      (x) => [[x.tipo], [x.tag], [x.tax], [x.rev], [x.disc], [x.de || "—", 1], [x.para || "—", 1], [x.comentario], [x.grdDe], [x.grdPara], [nfDaGrd(x.grdPara || x.grdDe)]],
       pag, aplicar, (x) => {
         sel = x; $("m-tempo").disabled = !x || !x.tag;
         $("detalhe").textContent = x ? `${x.tax} | ${x.tipo}\nAntes: ${x.de || "—"} (GRD ${x.grdDe || "—"}${x.revDe ? `, REV ${x.revDe}` : ""})  →  Agora: ${x.para || "—"} (GRD ${x.grdPara || "—"}, REV ${x.rev || "—"})\nComentário: ${x.comentario || "—"}` : "Selecione uma mudança.";
@@ -2684,8 +2692,8 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
     $("r-titulo").innerHTML = `<b style="color:var(--amber2)">${esc(k)}</b> • linha do tempo por GRD`;
     $("contagem").textContent = `${fmt(rs.length)} ocorrência(s)`;
     // Linha do tempo com as evidências complementares, como em qt_rastreabilidade.
-    tabela(["GRD", "Nota fiscal", "Taxonomia completa", "REV", "Disciplina", "Status da GRD", "Status atual", "Status SIGEM", "Última REV postada", "Fonte", "Tipo", "Comentário", "Status SGP", ...CAB_COMPLEMENTOS], rs,
-      (r) => [[padGrd(r.raw[2])], [nfDe(r)], [r.raw[0]], [r.raw[1]], [r.raw[7]], [r.per_grd, 1], [r.latest, 1], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.raw[5]], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)],
+    tabela(["GRD", "Nota fiscal", "Taxonomia completa", "REV", "Disciplina", "Status da GRD", "Status atual", "Comentário", "Status SIGEM", "Última REV postada", "Fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS], rs,
+      (r) => [[padGrd(r.raw[2])], [nfDe(r)], [r.raw[0]], [r.raw[1]], [r.raw[7]], [r.per_grd, 1], [r.latest, 1], [r.raw[5]], [r.sigem ?? ""], [revPostada(r)], [estadoFonte(r), 1], [r.conflict ? "CONFLITO" : "CONSOLIDADO", 1], [r.extra?.sgp?.text ?? ""], ...celulasComplemento(r, r.sigem)],
       pag, (p) => linhaTempo(k, p),
       (r) => ($("detalhe").textContent = detalheRegistro(r)));
   };
@@ -3037,7 +3045,9 @@ function desenharIndicadores() {
 // aba CONSOLIDADO com os registros consolidados da disciplina da pasta (sem conflitos), em ordem de
 // GRD e taxonomia; colunas do app (com o comentário da conferência) mais as duas colunas novas do site.
 // A coluna Arquivo fica oculta, como no app.
-const CAB_DISCIPLINA = ["RIR", "REV", "GRD", "Nota fiscal", "AP", "RP", "Comentário", "Taxonomia sem revisão", "Status última conferência", "Status SIGEM",
+// Comentário logo depois do status atual ("Status última conferência"), padrão de todas as exportações
+// do site desde 17/12/2026 (no app/notebook ele vinha depois de RP).
+const CAB_DISCIPLINA = ["RIR", "REV", "GRD", "Nota fiscal", "AP", "RP", "Taxonomia sem revisão", "Status última conferência", "Comentário", "Status SIGEM",
   "Última REV postada", "Disciplina", "Arquivo", "Disciplina da taxonomia", "Validação da disciplina", "Situação da fonte", ...CAB_COMPLEMENTOS];
 function baixarDisciplina(disc) {
   const ordem = (r) => { const g = chaveGrd(r.raw[2]); return /^\d+$/.test(g) ? [0, Number(g), ""] : [1, 0, g]; };
@@ -3047,7 +3057,7 @@ function baixarDisciplina(disc) {
     .sort((a, b) => a[0][0] - b[0][0] || a[0][1] - b[0][1] || cmp(a[0][2], b[0][2]) || cmp(a[1], b[1]))
     .map((x) => x[2]);
   return exportarExcel(disc === "ELÉTRICA" ? "Consolidado_Eletrica" : "Consolidado_Instrumentacao", CAB_DISCIPLINA, lista,
-    (r) => [r.raw[0], r.raw[1], grdTxt(r.raw[2]), nfDe(r), r.raw[3], r.raw[4], r.raw[5], separarRevisao(r.raw[0], r.raw[1])[0], r.latest, r.sigem ?? "", revPostada(r),
+    (r) => [r.raw[0], r.raw[1], grdTxt(r.raw[2]), nfDe(r), r.raw[3], r.raw[4], separarRevisao(r.raw[0], r.raw[1])[0], r.latest, r.raw[5], r.sigem ?? "", revPostada(r),
       r.raw[7], fonteExibida(r), r.raw[10], r.raw[11], r.raw[12], ...complementos(r, r.sigem)],
     [["Filtros", `Disciplina da pasta: ${disc} • registros consolidados (conflitos ficam de fora, como no app)`]],
     { aba: "CONSOLIDADO", ocultas: ["Arquivo"], altura: 32 });
@@ -3089,14 +3099,13 @@ function desenharExportacoes() {
     ["Exportações", "Elétrica", "Todas as ocorrências da pasta Elétrica, incluindo Telecom de origem elétrica.", "Consolidado_Eletrica", () => exportarDisciplina("ELÉTRICA"), "ELÉTRICA"],
     ["Exportações", "Instrumentação", "Todas as ocorrências da pasta Instrumentação, incluindo Telecom de origem instrumentação.", "Consolidado_Instrumentacao", () => exportarDisciplina("INSTRUMENTAÇÃO"), "INSTRUMENTAÇÃO"],
     ["Central de consulta", "Consulta completa", "Todos os registros da base publicada, com as colunas da Central de consulta.", "Consulta_completa", () => exportarExcel("Consulta_completa",
-      ["GRD", "Nota fiscal", "Taxonomia completa", "REV", "TAG / documento", "Status desta GRD", "Status atual", "Disciplina pasta", "Status SIGEM", "Última REV postada", "Situação fonte", "Tipo", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], recs,
-      (r) => [padGrd(r.raw[2]), nfDe(r), r.raw[0], r.raw[1], r.tag, r.per_grd, r.latest, r.raw[7], r.sigem ?? "", revPostada(r), estadoFonte(r), r.conflict ? "CONFLITO" : "CONSOLIDADO", r.extra?.sgp?.text ?? "", ...complementos(r, r.sigem), r.raw[5]], completa)],
+      CAB_LOTE_EXCEL, recs, valoresLoteExcel, completa)],
     ["Pendências", "Pendências", "Todas as categorias de pendências e alertas.", "Pendencias", () => exportarExcel("Pendencias",
       ["Categoria", "Disciplina", "GRD", "Nota fiscal", "Taxonomia completa", "TAG", "Status", "Comentário", "Detalhe"], pendenciasFinais().lista, (p) => [p.category, p.discipline, p.grd, nfPendencia(p), p.tax, p.tag, p.status, p.comment, p.detail], completa)],
     ["Envio SIGEM", "Fila do SIGEM", "Aprovados no último envio com a classificação SIGEM.", "Envio_SIGEM", () => exportarExcel("Envio_SIGEM",
-      ["Taxonomia", "REV", "GRD", "Nota fiscal", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS, "Comentário"], base.deliveries || [],
-      (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), nfDe(d.record), d.record.tag, d.record.raw[7], d.state, d.sigem_status, revPostada(d.record), d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
-        d.record.extra?.sgp?.text ?? "", ...complementos(d.record, statusRecusaEnvio(d)), d.record.raw[5] ?? ""], completa)],
+      ["Taxonomia", "REV", "GRD", "Nota fiscal", "TAG", "Disciplina", "Classificação SIGEM", "Status SIGEM desta REV", "Comentário", "Última REV postada", "Critério", "Arquivo original", "Controle de envio", "Linha SIGEM", "Status SGP", ...CAB_COMPLEMENTOS], base.deliveries || [],
+      (d) => [d.record.raw[0], d.record.raw[1], padGrd(d.record.raw[2]), nfDe(d.record), d.record.tag, d.record.raw[7], d.state, d.sigem_status, d.record.raw[5] ?? "", revPostada(d.record), d.reason, fonteExibida(d.record), liberacao(d), d.evidence_line ?? "",
+        d.record.extra?.sgp?.text ?? "", ...complementos(d.record, statusRecusaEnvio(d))], completa)],
     ["Emissões", "Numerações de GRD", "Controle de emissões: números utilizados, lacunas e livres.", "Emissoes", async () => {
       const m = await baixarSecao("emissoes"); if (!m) return aviso("Emissões indisponíveis para o seu perfil.");
       exportarExcel("Emissoes", ["GRD", "Nota fiscal", "Situação", "Disciplina", "Origem", "Data emissão", "Registrada em", "Referência"], m.entries || [], (x) => [padGrd(x.number), nfDaGrd(x.number), x.state, x.discipline, x.origin, x.emission_date ?? "", quando(x.observed_at), x.reference ?? ""], completa);
