@@ -3569,8 +3569,10 @@ async function desenharConsolidacao() {
     <div class="superficie bloco" style="min-height:0;gap:10px">
       <h3 class="sec">Consolidar agora</h3>
       <div class="mudo">Confere se alguma conferência mudou. Se nada mudou, responde em segundos. Se mudou, consolida (modo incremental, igual ao botão do app, de 3 a 5 minutos) e publica a base nova na nuvem (cerca de 2 minutos). A publicação automática já roda a cada 30 minutos em dias úteis; use este botão quando precisar antes.</div>
-      <div><button class="btn primario" id="consolidar" ${pode ? "" : "disabled"}>${ico("refresh")}Consolidar e publicar agora</button>
-      ${pode ? "" : '<span class="mudo" style="margin-left:8px">Somente Supervisor ou Administrador com a área Consolidação.</span>'}</div>
+      <div class="linha" style="flex-wrap:wrap;gap:8px"><button class="btn primario" id="consolidar" ${pode ? "" : "disabled"}>${ico("refresh")}Consolidar e publicar agora</button>
+      <button class="btn" id="pasta-controle" ${pode ? "" : "disabled"} title="Regrava a BASE_ATUAL.xlsx e a cópia na pasta de controle, que a planilha de controle (Power Query) lê, mesmo sem conferência nova">${ico("export")}Publicar na pasta de controle</button>
+      ${pode ? "" : '<span class="mudo">Somente Supervisor ou Administrador com a área Consolidação.</span>'}</div>
+      <div class="mudo pequeno">“Publicar na pasta de controle” regrava a BASE_ATUAL.xlsx mesmo quando nada mudou (ex.: coluna nova na base). Feche a planilha de controle no Excel antes; depois, atualize-a em Dados › Atualizar tudo.</div>
     </div>
     <div class="superficie bloco" style="min-height:0;gap:8px" id="ausentes"></div>
     <div class="superficie bloco" style="min-height:0"><h3 class="sec">Execuções recentes no notebook</h3>
@@ -3587,6 +3589,13 @@ async function desenharConsolidacao() {
   };
   const b = $("consolidar");
   if (b) b.onclick = () => confirm("Consolidar as conferências agora e publicar a base nova na nuvem?") && consolidarAgora();
+  const bp = $("pasta-controle");
+  if (bp) bp.onclick = async () => {
+    if (!confirm("Publicar a BASE_ATUAL na pasta de controle agora?\n\nO notebook consolida (3 a 5 minutos) e regrava a BASE_ATUAL.xlsx que a planilha de controle lê, mesmo sem conferência nova. Feche a planilha de controle no Excel antes.")) return;
+    bp.disabled = true;
+    await pedir("consolidar", { pasta_controle: true }, "Publicar na pasta de controle", async (f) => { if (f.resultado?.publicou) await carregar(); else desenharConsolidacao(); }, 9000);
+    if ($("pasta-controle")) $("pasta-controle").disabled = false;
+  };
   desenharAusentes(c, pode, consolidarAgora);
 }
 
