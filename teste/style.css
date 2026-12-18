@@ -973,3 +973,30 @@ body.volt-aberto .aviso{max-width:min(360px,calc(100vw - 500px))}
 .pend-ajustes-lista{display:grid;gap:6px;max-height:320px;overflow:auto}
 .pend-ajuste{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:7px 9px;border:1px solid var(--line);border-radius:8px}
 .pend-ajuste>div{min-width:0;overflow-wrap:anywhere}
+/* Configurações › Saúde do sistema (18/12/2026): uma luz por item (verde, âmbar, vermelho). */
+.saude-grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+.saude-item{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--field);min-width:0}
+.saude-item>div{min-width:0}
+.saude-luz{flex:none;width:10px;height:10px;border-radius:50%;margin-top:5px;background:var(--green);box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 22%,transparent)}
+.saude-item.atencao .saude-luz{background:var(--amber);box-shadow:0 0 0 3px color-mix(in srgb,var(--amber) 22%,transparent)}
+.saude-item.erro .saude-luz{background:var(--red);box-shadow:0 0 0 3px color-mix(in srgb,var(--red) 22%,transparent)}
+.saude-tit{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.saude-val{font-size:16px;font-weight:700}
+.saude-item .pequeno{overflow-wrap:anywhere}
+/* Ferramentas das tabelas (18/12/2026): Colunas, Filtros salvos e linhas por página. */
+.tb-ferramentas{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tb-ferr.on{border-color:var(--amber);color:var(--amber2)}
+.tb-n{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--line);color:var(--text);font-size:11px;line-height:16px;text-align:center;margin-left:2px}
+.por-pagina select{height:30px;padding:0 6px}
+.tb-lista{padding:4px!important}
+.tb-painel{width:min(340px,calc(100vw - 16px))}
+.tb-painel #tb-nome{width:100%;margin-top:4px}
+.tb-lista{display:grid;gap:4px}
+.tb-salvo{display:flex;gap:6px;align-items:center}
+.tb-abrir{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;background:none;border:1px solid var(--line);border-radius:6px;padding:6px 8px;color:var(--text);cursor:pointer}
+.tb-abrir:hover,.tb-abrir:focus-visible{border-color:var(--amber)}
+.tb-abrir b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb-sep{margin-top:6px;text-transform:uppercase;letter-spacing:.04em}
+/* Links diretos: botão de copiar o link da tela, ao lado da trilha. */
+.btn-link{flex:none;margin-left:4px;opacity:.75}
+.btn-link:hover,.btn-link:focus-visible{opacity:1}

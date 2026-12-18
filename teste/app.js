@@ -2,11 +2,16 @@
 // Lê a mesma base que o "GRD Nuvem": login no Supabase, última publicação, base.json.gz.
 import { CONFIG } from "./config.js";
 import { ESQUEMA } from "./esquema.js";
-import { iniciarTutorial } from "./tutorial.js";
-import * as Assist from "./assistente.js";
+// Volt (assistente.js) e tutorial carregam só quando usados (velocidade, 18/12/2026): a tela de entrada e a
+// primeira área abrem sem esperar por eles; logo depois de entrar, o Volt é baixado em segundo plano.
+let Assist = null, assistP = null;
+const carregarAssist = () => (Assist ? Promise.resolve(Assist) : (assistP ||= import("./assistente.js").then((m) => (Assist = m)).catch((e) => { assistP = null; throw e; })));
+const iniciarTutorial = (...a) => import("./tutorial.js").then((m) => m.iniciarTutorial(...a)).catch(() => aviso("Não foi possível abrir o tutorial agora. Confira a internet e tente de novo."));
 
 const $ = (id) => document.getElementById(id);
-const POR_PAGINA = 200;
+// Linhas por página das tabelas: escolha de cada aparelho (100, 200, 500 ou 1000).
+const TAMANHOS_PAGINA = [100, 200, 500, 1000];
+let POR_PAGINA = (() => { try { const v = Number(localStorage.getItem("grd-web-por-pagina")); return TAMANHOS_PAGINA.includes(v) ? v : 200; } catch { return 200; } })();
 const CHAVE_SESSAO = "grd-web-sessao";
 // Cores do tema (variáveis do style.css): seguem o tema claro/escuro sem redesenhar. Só em contexto CSS (style=...).
 const COR = { amber: "var(--amber)", gold: "var(--orange)", green: "var(--green)", red: "var(--red)", blue: "var(--blue)", muted: "var(--muted)" };
@@ -103,7 +108,7 @@ function encerrarTela(limpar = true) {
   // Volt: o balão, o efeito elétrico e a apresentação saem junto com a conta.
   fecharVolt(false); pararAuras(); $("volt-dica")?.remove(); document.body.classList.remove("com-volt");
   if (!limpar) return;
-  try { history.replaceState(null, ""); } catch { /* sem histórico */ }
+  try { history.replaceState(null, "", location.pathname + location.search); } catch { /* sem histórico */ }   // o link da tela também sai
   atual = "Início";
 }
 
@@ -233,6 +238,9 @@ const ICONES = {
   refresh: '<path d="M19.4 7.5A9 9 0 0 0 3.6 9"/><path d="M4.6 16.5A9 9 0 0 0 20.4 15"/><path d="M3 4v7h7"/><path d="M21 20v-7h-7"/>',
   kanban: '<rect x="2" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="13" rx="1"/><rect x="18" y="3" width="4" height="8" rx="1"/>',
   zap: '<path d="M13 2 4 14h7l-1 8 10-12h-7z"/>',
+  link: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+  colunas: '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M9 4v16M15 4v16"/>',
+  estrela: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   chart: '<path d="M3 3v18h19"/><rect x="6" y="13" width="3" height="5"/><rect x="12" y="9" width="3" height="9"/><rect x="18" y="4" width="3" height="14"/>',
   bot: '<rect x="3" y="7" width="18" height="14" rx="1"/><path d="M12 7V3"/><circle cx="12" cy="3" r="1"/><circle cx="8" cy="12" r="1"/><circle cx="16" cy="12" r="1"/><path d="M8 17h8"/>',
   send: '<path d="M3 4l18 8-18 8 4-8z"/><path d="M7 12h14"/>',
@@ -403,14 +411,48 @@ function montarNav() {
 
 // Voltar, como no painel do app (botão Voltar e Alt+←). Cada área aberta vira um passo no histórico
 // do navegador: a seta do site, o voltar do navegador ou do celular e Alt+← levam à área anterior.
+// ---------------- Links diretos (18/12/2026) ----------------
+// O endereço acompanha a tela: #/area?filtro=valor (ex.: #/rastreabilidade?termo=FE-120942). Dá para mandar o link
+// no Teams ou no e-mail: quem abre (logado, com permissão) cai direto ali; sem login, entra e segue para lá.
+// Só vão no endereço filtros simples (texto, número, sim/não); nada de senha ou dado da sessão.
+const slugArea = (a) => dobrar(a).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const AREA_DO_SLUG = () => new Map(["Início", "Minha conta", ...Object.keys(AREAS)].map((a) => [slugArea(a), a]));
+function linkDe(area, opcoes = {}) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(opcoes || {})) {
+    if (v === "" || v === null || v === undefined || v === false || v === "Todas" || v === "Todos" || (k === "pagina" && !v)) continue;   // padrão da tela não vai no link
+    if (["string", "number", "boolean"].includes(typeof v) && String(v).length <= 200) q.set(k, String(v));
+  }
+  const s = q.toString();
+  return "#/" + slugArea(area) + (s ? "?" + s : "");
+}
+function lerLink(hash = location.hash) {
+  const m = /^#\/([a-z0-9-]+)(?:\?(.*))?$/.exec(hash || "");
+  const area = m && AREA_DO_SLUG().get(m[1]);
+  if (!area) return null;
+  const opcoes = {};
+  for (const [k, v] of new URLSearchParams(m[2] || "")) opcoes[k] = k === "pagina" ? Math.max(0, Number(v) || 0) : v === "true" ? true : v === "false" ? false : v;
+  return { area, opcoes };
+}
+const enderecoDe = (area, opcoes) => location.pathname + location.search + linkDe(area, opcoes);
+addEventListener("hashchange", () => {   // link colado na barra de endereço com o site já aberto
+  if (!sessao || $("tela-app").hidden) return;
+  const l = lerLink();
+  if (l && (l.area !== atual || location.hash !== linkDe(atual, history.state?.opcoes))) irPara(l.area, l.opcoes);
+});
+async function copiarLinkTela() {
+  const url = location.origin + enderecoDe(atual, history.state?.grd ? history.state.opcoes : {});
+  copiar(url, "Link desta tela copiado. Quem abrir (com acesso a esta área) cai direto aqui.", 5000);
+}
 function registrarPasso(area, opcoes, modo, anterior) {
   if (modo !== "historico") {
     const est = history.state?.grd ? history.state : null, nivel = est?.nivel ?? 0;
     let guardar;
     try { guardar = structuredClone(opcoes || {}); } catch { guardar = {}; }
+    const url = enderecoDe(area, guardar);
     try {
-      if (modo === "trocar" || !est || area === anterior) history.replaceState({ grd: 1, area, opcoes: guardar, nivel, anterior: est?.anterior ?? null }, "");
-      else history.pushState({ grd: 1, area, opcoes: guardar, nivel: nivel + 1, anterior }, "");
+      if (modo === "trocar" || !est || area === anterior) history.replaceState({ grd: 1, area, opcoes: guardar, nivel, anterior: est?.anterior ?? null }, "", url);
+      else history.pushState({ grd: 1, area, opcoes: guardar, nivel: nivel + 1, anterior }, "", url);
     } catch { /* histórico indisponível: a navegação continua normal */ }
   }
   const b = $("btn-voltar");
@@ -660,19 +702,34 @@ function mostrarApp() {
     b.onclick = voltar;
     $("trilha").before(b);
   }
+  if (!$("btn-link")) {   // links diretos: copia o endereço da tela aberta, com os filtros
+    const l = document.createElement("button");
+    l.id = "btn-link"; l.type = "button"; l.className = "btn btn-link";
+    l.title = "Copiar o link desta tela (com os filtros), para mandar no Teams ou no e-mail";
+    l.setAttribute("aria-label", "Copiar o link desta tela");
+    l.innerHTML = ico("link");
+    l.onclick = copiarLinkTela;
+    $("trilha").after(l);
+  }
   document.title = "GRD | Centro de Controle • V5.6.2 • NUVEM";
   $("btn-tutorial").innerHTML = ico("help") + '<span class="rot-tut">Tutorial</span>';
   desenharCircuito();
   montarVolt();
-  // Recarregar a página (F5) mantém a área aberta e os passos para voltar.
-  const passo = history.state?.grd ? history.state : null;
-  irPara(passo ? passo.area : atual, passo?.opcoes || {}, "trocar");
+  // Link direto (#/area?…) vale primeiro; senão, recarregar a página (F5) mantém a área aberta e os passos para voltar.
+  const passo = history.state?.grd ? history.state : null, link = lerLink();
+  const viaLink = link && !(passo && passo.area === link.area && location.hash === linkDe(passo.area, passo.opcoes));
+  if (viaLink && link.area !== "Início" && link.area !== "Minha conta" && !disponivel(link.area)) {
+    irPara("Início", {}, "trocar");
+    aviso(motivo(link.area).replace(/\.?$/, ".") + " O link recebido não abre para o seu perfil.", 7000);
+  } else irPara(viaLink ? link.area : passo ? passo.area : atual, viaLink ? link.opcoes : passo?.opcoes || {}, "trocar");
   iniciarStatus();
   iniciarAlertas();
   conferirNotificacoes();
   abrirDestinoNotif();
   setTimeout(() => abrirTutorial({ automatico: true }), 400);
   setTimeout(apresentarVolt, 2500);
+  // Volt baixado em segundo plano, depois que a primeira tela já apareceu (fica pronto para a primeira pergunta).
+  if (disponivel("Assistente Inteligente")) setTimeout(() => carregarAssist().catch(() => {}), 3000);
 }
 // O tutorial troca de área sem empilhar passos no Voltar.
 const irTutorial = (area, opcoes) => irPara(area, opcoes, "trocar");
@@ -1391,6 +1448,114 @@ function ligarCopiar(cab, celulas, vis) {
     um.onclick = () => t && copiar(t, "Taxonomia copiada: " + t);
   };
 }
+// ---------------- Ferramentas das tabelas (18/12/2026) ----------------
+// "Colunas": esconder/mostrar colunas (guardado por usuário, tela e conjunto de colunas, neste aparelho).
+// "Filtros salvos": guarda a tela com os filtros da barra, os filtros de coluna e a ordenação, com um nome,
+// para reabrir com um clique (ex.: "Reprovados Instrumentação"). Até 30 por usuário, neste aparelho.
+const chaveOcultas = () => "grd-web-colunas:" + (sessao?.usuario || "");
+const assinaturaCab = (cab) => atual + "|" + cab.join("|");
+function lerOcultasTodas() { try { const v = JSON.parse(localStorage.getItem(chaveOcultas()) || "{}"); return v && typeof v === "object" ? v : {}; } catch { return {}; } }
+function colunasOcultas(cab) {
+  const nomes = lerOcultasTodas()[assinaturaCab(cab)];
+  const s = new Set(Array.isArray(nomes) ? cab.map((h, i) => (nomes.includes(h) ? i : -1)).filter((i) => i >= 0) : []);
+  return s.size >= cab.length ? new Set() : s;   // nunca todas escondidas
+}
+function gravarOcultas(cab, ocultas) {
+  const todas = lerOcultasTodas(), k = assinaturaCab(cab);
+  if (ocultas.size) todas[k] = [...ocultas].map((i) => cab[i]); else delete todas[k];
+  try { localStorage.setItem(chaveOcultas(), JSON.stringify(todas)); } catch { aviso("Sem espaço no navegador para guardar a escolha de colunas."); }
+}
+const chaveSalvos = () => "grd-web-filtros-salvos:" + (sessao?.usuario || "");
+function filtrosSalvos() { try { const v = JSON.parse(localStorage.getItem(chaveSalvos()) || "[]"); return Array.isArray(v) ? v.filter((x) => x && x.nome && x.area) : []; } catch { return []; } }
+function gravarSalvos(lista) {
+  try { localStorage.setItem(chaveSalvos(), JSON.stringify(lista.slice(0, 30))); return true; }
+  catch { aviso("Sem espaço no navegador para guardar o filtro. Exclua filtros salvos antigos."); return false; }
+}
+function estadoDaTela(area = atual) {
+  const colunas = [];
+  for (const [k, e] of estadoColunas) if (e.area === area && (e.filtros.size || e.ordem))
+    colunas.push({ cab: k.split("\u0001").slice(1), filtros: [...e.filtros].map(([c, v]) => [c, [...v]]), ordem: e.ordem });
+  let opcoes = {};
+  try { opcoes = structuredClone(history.state?.grd && history.state.area === area ? history.state.opcoes || {} : {}); } catch { opcoes = {}; }
+  delete opcoes.pagina;
+  return { area, opcoes, colunas };
+}
+function abrirFiltroSalvo(f) {
+  limparColunas(f.area);
+  for (const c of f.colunas || []) {
+    if (!Array.isArray(c.cab)) continue;
+    estadoColunas.set(f.area + "\u0001" + c.cab.join("\u0001"), { area: f.area, filtros: new Map((c.filtros || []).map(([col, v]) => [col, new Set(v)])), ordem: c.ordem || null });
+  }
+  irPara(f.area, f.opcoes || {});
+  aviso(`Filtro “${f.nome}” aberto.`, 2500);
+}
+function painelFerramenta(botao, html) {
+  fecharFiltroColuna();
+  const el = document.createElement("div");
+  el.className = "filtro-col tb-painel"; el.setAttribute("role", "dialog");
+  el.innerHTML = html;
+  document.body.appendChild(el);
+  filtroAberto = { el, botao };
+  if (!matchMedia("(max-width: 560px)").matches) {
+    const r = botao.getBoundingClientRect(), larg = el.offsetWidth, alt = el.offsetHeight;
+    el.style.left = Math.max(8, Math.min(r.right - larg, innerWidth - larg - 8)) + "px";
+    el.style.top = Math.max(8, r.bottom + 4 + alt > innerHeight - 8 ? r.top - alt - 4 : r.bottom + 4) + "px";
+  }
+  return el;
+}
+function ferramentasTabela(cab, est, ocultas, aoMudar) {
+  const pag = $("paginas");
+  if (!pag) return;
+  let caixa = $("tb-ferramentas");
+  if (!caixa) { caixa = document.createElement("span"); caixa.id = "tb-ferramentas"; caixa.className = "tb-ferramentas"; pag.before(caixa); }
+  const nSalvos = filtrosSalvos().filter((f) => f.area === atual).length;
+  caixa.innerHTML = `<button type="button" class="btn tb-ferr${ocultas.size ? " on" : ""}" id="tb-colunas" title="Escolher as colunas da tabela">${ico("colunas")}Colunas${ocultas.size ? ` <span class="tb-n">${cab.length - ocultas.size}/${cab.length}</span>` : ""}</button>`
+    + `<button type="button" class="btn tb-ferr" id="tb-salvos" title="Guardar esta tela com os filtros, ou abrir um filtro guardado">${ico("estrela")}Filtros salvos${nSalvos ? ` <span class="tb-n">${nSalvos}</span>` : ""}</button>`;
+  const bc = $("tb-colunas"), bs = $("tb-salvos");
+  bc.onclick = () => {
+    if (filtroAberto?.botao === bc) { fecharFiltroColuna(); return; }
+    const el = painelFerramenta(bc, `<div class="fc-titulo">Colunas da tabela</div><div class="mudo pequeno">Desmarque para esconder. Fica guardado neste aparelho; o Exportar filtro leva só as colunas visíveis.</div>
+      <div class="fc-lista">${cab.map((h, i) => `<label class="fc-item"><input type="checkbox" data-c="${i}"${ocultas.has(i) ? "" : " checked"}><span>${esc(h)}</span></label>`).join("")}</div>
+      <div class="fc-botoes"><button type="button" class="btn" data-acao="todas">Mostrar todas</button><span class="esp"></span><button type="button" class="btn" data-acao="cancelar">Cancelar</button><button type="button" class="btn primario" data-acao="aplicar">Aplicar</button></div>`);
+    const caixas = [...el.querySelectorAll("[data-c]")], ok = el.querySelector('[data-acao="aplicar"]');
+    const conferir = () => (ok.disabled = !caixas.some((c) => c.checked));
+    caixas.forEach((c) => (c.onchange = conferir));
+    el.querySelector('[data-acao="todas"]').onclick = () => { caixas.forEach((c) => (c.checked = true)); conferir(); };
+    el.querySelector('[data-acao="cancelar"]').onclick = () => { fecharFiltroColuna(); bc.focus(); };
+    ok.onclick = () => { gravarOcultas(cab, new Set(caixas.filter((c) => !c.checked).map((c) => Number(c.dataset.c)))); fecharFiltroColuna(); aoMudar(0); };
+  };
+  bs.onclick = () => {
+    if (filtroAberto?.botao === bs) { fecharFiltroColuna(); return; }
+    const desenhar = () => {
+      const todos = filtrosSalvos(), daqui = todos.filter((f) => f.area === atual), outros = todos.filter((f) => f.area !== atual && podeAbrir(f.area));
+      const item = (f) => `<div class="tb-salvo"><button type="button" class="tb-abrir" data-abrir="${esc(f.id)}" title="Abrir ${esc(f.nome)}"><b>${esc(f.nome)}</b><span class="mudo pequeno">${esc(f.area)}</span></button><button type="button" class="btn mini" data-excluir="${esc(f.id)}" title="Excluir este filtro salvo" aria-label="Excluir ${esc(f.nome)}">✕</button></div>`;
+      const el = painelFerramenta(bs, `<div class="fc-titulo">Filtros salvos</div>
+        <label class="mudo pequeno">Guardar esta tela como está (filtros da barra, das colunas e a ordem)<input id="tb-nome" maxlength="60" placeholder="Nome, ex.: Reprovados Instrumentação"></label>
+        <div class="fc-botoes"><span class="esp"></span><button type="button" class="btn primario" data-acao="salvar">${ico("estrela")}Salvar filtro</button></div>
+        <div class="fc-lista tb-lista">${daqui.length ? daqui.map(item).join("") : `<div class="mudo pequeno">Nenhum filtro salvo nesta tela.</div>`}
+        ${outros.length ? `<div class="mudo pequeno tb-sep">De outras telas</div>${outros.map(item).join("")}` : ""}</div>`);
+      const nome = el.querySelector("#tb-nome");
+      const salvar = () => {
+        const n = nome.value.trim();
+        if (!n) { nome.focus(); aviso("Dê um nome ao filtro."); return; }
+        const novo = { id: reqId(), nome: n, ...estadoDaTela(), criado: new Date().toISOString() };
+        if (JSON.stringify(novo).length > 200000) { aviso("Filtro grande demais para guardar (muitos valores marcados nos filtros de coluna)."); return; }
+        const lista = [novo, ...filtrosSalvos().filter((f) => !(f.area === novo.area && f.nome.toLowerCase() === n.toLowerCase()))];
+        if (gravarSalvos(lista)) { aviso(`✓ Filtro “${n}” salvo. Abra em Filtros salvos, nesta ou em qualquer tela.`, 4000); fecharFiltroColuna(); ferramentasTabela(cab, est, ocultas, aoMudar); }
+      };
+      el.querySelector('[data-acao="salvar"]').onclick = salvar;
+      nome.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); salvar(); } });
+      el.querySelectorAll("[data-abrir]").forEach((b) => (b.onclick = () => { const f = filtrosSalvos().find((x) => x.id === b.dataset.abrir); fecharFiltroColuna(); if (f) abrirFiltroSalvo(f); }));
+      el.querySelectorAll("[data-excluir]").forEach((b) => (b.onclick = () => {
+        const f = filtrosSalvos().find((x) => x.id === b.dataset.excluir);
+        if (!f || !confirm(`Excluir o filtro salvo “${f.nome}”?`)) return;
+        gravarSalvos(filtrosSalvos().filter((x) => x.id !== f.id)); desenhar(); ferramentasTabela(cab, est, ocultas, aoMudar);
+      }));
+      if (!matchMedia("(pointer: coarse)").matches) nome.focus();
+    };
+    desenhar();
+  };
+}
 function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null) {
   fecharFiltroColuna();
   const est = colunasDe(cab);
@@ -1410,17 +1575,18 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
     vis = idx.map((i) => linhas[i]);
   }
   const selCopiar = ligarCopiar(cab, celulas, vis);
+  const ocultas = colunasOcultas(cab), mostrar = cab.map((_, i) => i).filter((i) => !ocultas.has(i));
   const total = Math.max(1, Math.ceil(vis.length / POR_PAGINA));
   const p = Math.min(pagina, total - 1);
   const fatia = vis.slice(p * POR_PAGINA, (p + 1) * POR_PAGINA);
   const caixa = $("caixa");
   const dica = "Clique para ordenar (A → Z, Z → A, ordem original) • ▾ ou botão direito para filtrar, como no Excel";
-  caixa.innerHTML = `<table><thead><tr>${cab.map((h, i) => {
-    const on = est.filtros.has(i), ord = est.ordem?.col === i ? (est.ordem.desc ? "↓" : "↑") : "";
+  caixa.innerHTML = `<table><thead><tr>${mostrar.map((i) => {
+    const h = cab[i], on = est.filtros.has(i), ord = est.ordem?.col === i ? (est.ordem.desc ? "↓" : "↑") : "";
     return `<th class="th-col" data-col="${i}" title="${dica}"><span class="th-cab"><span class="th-rot">${esc(h)}</span>${ord ? `<span class="th-ord">${ord}</span>` : ""}`
       + `<button type="button" class="th-filtro${on ? " on" : ""}" title="${on ? "Filtro ativo nesta coluna" : "Filtrar esta coluna"}" aria-label="Filtrar a coluna ${esc(h)}">${on ? "▼" : "▾"}</button></span></th>`;
   }).join("")}</tr></thead><tbody>${fatia.map((x, i) =>
-    `<tr data-i="${i}">${celulas(x).map(([v, st]) => `<td${st ? classeStatus(v) : ""} title="${esc(v)}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    `<tr data-i="${i}">${((cs) => mostrar.map((c) => cs[c] || [""]))(celulas(x)).map(([v, st]) => `<td${st ? classeStatus(v) : ""} title="${esc(v)}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   caixa.querySelectorAll("th.th-col").forEach((th) => {
     const c = Number(th.dataset.col), botao = th.querySelector(".th-filtro");
     const abrir = () => abrirFiltroColuna(botao, c, cab, est, textosDe, aoMudar);
@@ -1438,8 +1604,16 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
     selCopiar(fatia[Number(tr.dataset.i)]);
     aoSelecionar(fatia[Number(tr.dataset.i)]);
   }));
-  $("paginas").innerHTML = total > 1 ? `<button class="btn" ${p === 0 ? "disabled" : ""} data-p="${p - 1}">Anterior</button><span class="mudo">Página ${p + 1} de ${total}</span><button class="btn" ${p >= total - 1 ? "disabled" : ""} data-p="${p + 1}">Próxima</button>` : "";
+  $("paginas").innerHTML = (total > 1 ? `<button class="btn" ${p === 0 ? "disabled" : ""} data-p="${p - 1}">Anterior</button><span class="mudo">Página ${p + 1} de ${total}</span><button class="btn" ${p >= total - 1 ? "disabled" : ""} data-p="${p + 1}">Próxima</button>` : "")
+    + (vis.length > TAMANHOS_PAGINA[0] ? `<label class="por-pagina" title="Linhas por página (vale para todas as tabelas neste aparelho)"><select id="por-pagina" aria-label="Linhas por página">${TAMANHOS_PAGINA.map((n) => `<option value="${n}"${n === POR_PAGINA ? " selected" : ""}>${n} por página</option>`).join("")}</select></label>` : "");
   $("paginas").querySelectorAll("button").forEach((b) => (b.onclick = () => aoMudar(Number(b.dataset.p))));
+  if ($("por-pagina")) $("por-pagina").onchange = (e) => {
+    const primeira = p * POR_PAGINA;   // continua mostrando a mesma linha do topo
+    POR_PAGINA = Number(e.target.value);
+    try { localStorage.setItem("grd-web-por-pagina", String(POR_PAGINA)); } catch { /* só nesta sessão */ }
+    aoMudar(Math.floor(primeira / POR_PAGINA));
+  };
+  ferramentasTabela(cab, est, ocultas, aoMudar);
   infoColunas(est, vis.length, linhas.length, aoMudar);
   const exp = $("exportar");
   if (exp) {
@@ -1447,16 +1621,18 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
     exp.disabled = !vis.length;
     // Colunas só do Excel (ex.: Comentário): entram logo depois de mais.depois (padrão do usuário,
     // 17/12/2026: Comentário depois de "Status atual"); sem essa coluna na tela, vão para o fim.
-    const pos = mais ? (mais.depois && cab.includes(mais.depois) ? cab.indexOf(mais.depois) + 1 : cab.length) : cab.length;
+    // Colunas escondidas na tela (botão Colunas) também ficam fora do arquivo: exporta o que se vê.
+    const cabV = mostrar.map((i) => cab[i]), valV = (x) => { const cs = celulas(x); return mostrar.map((i) => (cs[i] || [""])[0]); };
+    const pos = mais ? (mais.depois && cabV.includes(mais.depois) ? cabV.indexOf(mais.depois) + 1 : cabV.length) : cabV.length;
     const juntar = (a, b) => [...a.slice(0, pos), ...b, ...a.slice(pos)];
-    exp.onclick = () => exportarExcel(exp.dataset.nome || "GRD", mais ? juntar(cab, mais.cab) : cab, vis,
-      mais ? (x) => juntar(celulas(x).map((c) => c[0]), mais.valores(x)) : (x) => celulas(x).map((c) => c[0]), descreverFiltros(cab, est));
+    exp.onclick = () => exportarExcel(exp.dataset.nome || "GRD", mais ? juntar(cabV, mais.cab) : cabV, vis,
+      mais ? (x) => juntar(valV(x), mais.valores(x)) : valV, descreverFiltros(cab, est, ocultas));
   }
   selCopiar(null);
   aoSelecionar(null);
 }
 // Aba FILTROS do "Exportar filtro": resumo da tela, filtros da barra, filtros de coluna e ordenação.
-function descreverFiltros(cab, est) {
+function descreverFiltros(cab, est, ocultas = new Set()) {
   const out = [];
   const resumo = $("contagem")?.textContent.trim();
   if (resumo) out.push(["Resumo da tela", resumo]);
@@ -1466,6 +1642,7 @@ function descreverFiltros(cab, est) {
     out.push(["Filtro de coluna: " + cab[c], lista.length > 30000 ? lista.slice(0, 30000) + ` … (${fmt(vs.size)} valores)` : lista]);
   }
   if (est.ordem) out.push(["Ordenação", `${cab[est.ordem.col]} (${est.ordem.desc ? "Z → A" : "A → Z"})`]);
+  if (ocultas.size) out.push(["Colunas escondidas na tela (fora deste arquivo)", [...ocultas].map((i) => cab[i]).join(", ")]);
   return out;
 }
 // Ao lado da contagem da tela: quantas linhas o filtro de coluna deixa visíveis e o botão para limpar.
@@ -1487,7 +1664,7 @@ function fecharFiltroColuna() {
   filtroAberto = null;
 }
 document.addEventListener("pointerdown", (e) => {
-  if (filtroAberto && !filtroAberto.el.contains(e.target) && !e.target.closest?.(".th-filtro")) fecharFiltroColuna();
+  if (filtroAberto && !filtroAberto.el.contains(e.target) && !e.target.closest?.(".th-filtro, .tb-ferr")) fecharFiltroColuna();
 }, true);
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || !filtroAberto) return;
@@ -1838,7 +2015,7 @@ const PREVIA_XLSX = /\.(xlsx|xlsm)$/i;
 // Os filtros ficam guardados no passo do histórico: Voltar para a Central reabre a mesma pesquisa.
 function guardarOpcoes(area, opcoes) {
   if (!history.state?.grd || history.state.area !== area) return;
-  try { history.replaceState({ ...history.state, opcoes }, ""); } catch { /* sem histórico */ }
+  try { history.replaceState({ ...history.state, opcoes }, "", enderecoDe(area, opcoes)); } catch { /* sem histórico */ }
 }
 function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = false, disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0, lote = false, aba = "" } = {}) {
   if (lote || aba === "Consulta em lote") return desenharLote();
@@ -2732,6 +2909,7 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
     ${contagemLinha("Rastreabilidade")}${corpoTabela}</div>`;
   const lista = (pag = 0) => {
     escolhida = null; $("r-voltar").hidden = true; $("r-volt").hidden = true; $("r-titulo").textContent = "Clique numa TAG para ver a linha do tempo completa.";
+    guardarOpcoes("Rastreabilidade", { termo: $("r-termo").value.trim() });
     const tm = dobrar($("r-termo").value.trim()), d = $("r-disc").value;
     const tags = [...porTag.entries()].filter(([k, rs]) => (!tm || dobrar(k).includes(tm)) && (d === "Todas" || rs.some((r) => r.raw[7] === d)));
     $("contagem").textContent = `${fmt(tags.length)} TAG(s) no filtro • ${fmt(porTag.size)} na base`;
@@ -2744,6 +2922,7 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
   };
   const linhaTempo = (k, pag = 0) => {
     escolhida = k; $("r-voltar").hidden = false; $("r-volt").hidden = !disponivel("Assistente Inteligente");
+    guardarOpcoes("Rastreabilidade", { termo: k });
     const rs = [...porTag.get(k)].sort((a, b) => (Number(chaveGrd(a.raw[2])) || 0) - (Number(chaveGrd(b.raw[2])) || 0));
     $("r-titulo").innerHTML = `<b style="color:var(--amber2)">${esc(k)}</b> • linha do tempo por GRD`;
     $("contagem").textContent = `${fmt(rs.length)} ocorrência(s)`;
@@ -3874,12 +4053,14 @@ async function linhasDoTurno(k) {
   const prev = contextoAntes(conversa.turns, k);
   carregando("Recalculando a tabela com a base publicada…");
   try {
-    const novo = Assist.responder(await modeloAssistente(t.question, prev), t.question, prev);
+    const md = await modeloAssistente(t.question, prev);
+    const novo = Assist.responder(md, t.question, prev);
     Object.assign(a, { rows: novo.rows, headers: novo.headers, recalculada: true });
   } finally { carregando(""); }
   return a;
 }
 async function modeloAssistente(pergunta, anterior) {
+  await carregarAssist();
   let alvo = null;
   try { alvo = Assist.parse(pergunta, anterior); } catch { alvo = null; }
   const ext = { user: sessao.usuario, history: permitido("Indicadores") ? extras.indicadores : null, planilhas: planilhasDaBase() };
@@ -4204,6 +4385,12 @@ function montarConversa(raiz, { balao = false, aoDesenhar = null } = {}) {
 // ícone e a conversa num painel próprio, com a caixa de pergunta fixa embaixo e as respostas crescendo acima dela.
 let voltTabela = null;   // "Ver tabela" no balão: a tabela daquela resposta abre aqui, na tela cheia
 function desenharAssistente() {
+  if (!Assist) {   // Volt ainda não baixado: espera ele chegar e desenha (só se a tela continuar aberta)
+    $("conteudo").innerHTML = `<div class="pagina">${esperando("Abrindo o Volt…")}</div>`;
+    carregarAssist().then(() => { if (atual === "Assistente Inteligente") desenharAssistente(); })
+      .catch(() => { if (atual === "Assistente Inteligente") $("conteudo").innerHTML = `<div class="pagina"><div class="superficie">Não foi possível abrir o Volt agora. Confira a internet e clique em Recarregar.</div></div>`; });
+    return;
+  }
   if (!conversa) conversa = novaConversa();
   fecharVolt(false);
   const analise = ([t, d, p]) => `<button class="cat" data-p="${esc(p)}" title="${esc(t)}: ${esc(d)}">${ico(ICONE_ANALISE[t] || "bot")}<span class="cat-txt"><b>${esc(t)}</b><span class="mudo">${esc(d)}</span></span></button>`;
@@ -4257,6 +4444,7 @@ function abrirVolt() {
   $("volt-dica")?.remove();
   if (estreito.matches) { irPara("Assistente Inteligente"); return; }   // celular: a conversa em tela cheia
   if (voltAberto) { $("volt-painel")?.querySelector('[data-as="q"]')?.focus(); return; }
+  if (!Assist) { carregarAssist().then(abrirVolt, () => aviso("Não foi possível abrir o Volt agora. Confira a internet.")); return; }
   if (!conversa) conversa = novaConversa();
   const p = document.createElement("section");
   p.id = "volt-painel"; p.className = "volt-painel";
@@ -5088,7 +5276,7 @@ async function funcaoUsuarios(corpo) {
 // destino: { aba } (o nome "opcoes" aqui esconderia a função opcoes() das listas de escolha usadas nesta tela).
 function desenharConfiguracoes(destino = {}) {
   const admin = souAdmin();
-  const lista = ["Minha conta", ...(admin ? ["Alertas", "Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"];
+  const lista = ["Minha conta", ...(admin ? ["Saúde do sistema", "Alertas", "Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"];
   const inicial = lista.includes(destino.aba) ? destino.aba : "Minha conta";
   $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
     ${admin ? secao("Configurações", "Conta, notificações, alertas, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha, notificações e pedidos ao notebook")}
@@ -5125,6 +5313,7 @@ function desenharConfiguracoes(destino = {}) {
         finally { $("cf-trocar").disabled = false; }
       };
     },
+    "Saúde do sistema": () => desenharSaude(corpo, () => telas["Saúde do sistema"]()),
     "Alertas": async () => {
       corpo.innerHTML = `<div class="superficie mudo">Verificando…</div>`;
       await verificarAlertas(true);
@@ -5237,6 +5426,59 @@ function desenharConfiguracoes(destino = {}) {
     $("conteudo").querySelectorAll(".aba-btn").forEach((x) => x.classList.toggle("on", x === b)); telas[b.dataset.aba]();
   }));
   telas[inicial]();
+}
+
+// ---------------- Configurações › Saúde do sistema (Administrador, 18/12/2026) ----------------
+// Tudo numa tela: notebook, base publicada, idade das planilhas, pedidos na fila, alertas e erros do site
+// (tabela erros_site, fase 11). Só leitura, exceto "Limpar erros".
+const idadeTexto = (iso) => { if (!iso) return "—"; const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)); return m < 60 ? `há ${m} min` : m < 1440 ? `há ${Math.floor(m / 60)} h ${m % 60} min` : `há ${Math.floor(m / 1440)} dia(s)`; };
+const saudeItem = (estado, titulo, valor, detalhe = "") => `<div class="saude-item ${estado}"><span class="saude-luz" aria-hidden="true"></span><div><div class="saude-tit">${esc(titulo)}</div><div class="saude-val">${valor}</div>${detalhe ? `<div class="mudo pequeno">${detalhe}</div>` : ""}</div></div>`;
+async function desenharSaude(corpo, recarregarSaude) {
+  corpo.innerHTML = esperando("Conferindo a saúde do sistema…");
+  await Promise.all([lerNotebook().catch(() => {}), verificarAlertas(true).catch(() => {})]);
+  const [peds, erros, perfis] = await Promise.all([
+    api("GET", "/rest/v1/pedidos?select=id,tipo,estado,criado_em&estado=in.(PENDENTE,EXECUTANDO)&order=id&limit=50").catch(() => null),
+    api("GET", "/rest/v1/erros_site?select=id,usuario_id,criado_em,site,versao,tela,mensagem,pilha,navegador&order=id.desc&limit=100").catch((e) => (e && e.status === 404 ? "sem-tabela" : null)),
+    api("GET", "/rest/v1/perfis?select=id,usuario").catch(() => []),
+  ]);
+  if (!corpo.isConnected) return;
+  const nomes = new Map((perfis || []).map((p) => [p.id, p.usuario]));
+  const nb = notebook?.visto_em, nbOk = notebookOnline();
+  const idadeBase = pub?.criada_em ? (Date.now() - Date.parse(pub.criada_em)) / 3600e3 : 99;
+  const plan = planilhasDaBase() || [], velhas = plan.filter((p) => !dataPlanilha(p) || !ehHoje(dataPlanilha(p)));
+  const diaUtil = ![0, 6].includes(new Date().getDay());
+  const fila = Array.isArray(peds) ? peds : null, parados = (fila || []).filter((p) => Date.now() - Date.parse(p.criado_em) > 10 * 60000);
+  const lista = Array.isArray(erros) ? erros : [], dia = lista.filter((e) => Date.now() - Date.parse(e.criado_em) < 864e5);
+  const ativos = alertasAtuais.filter((a) => a.nivel === "erro").length;
+  const itens = [
+    saudeItem(nbOk ? "ok" : "erro", "Notebook", nbOk ? "Ligado" : "Sem sinal", nb ? `Último sinal ${idadeTexto(nb)} (${quandoLocal(nb)})` : "Nunca enviou sinal"),
+    saudeItem(idadeBase < 2 || !diaUtil ? "ok" : idadeBase < 26 ? "atencao" : "erro", "Base publicada", pub?.criada_em ? idadeTexto(pub.criada_em) : "—", pub?.criada_em ? quandoLocal(pub.criada_em) : ""),
+    saudeItem(!plan.length ? "atencao" : velhas.length && diaUtil ? "atencao" : "ok", "Planilhas da base", plan.length ? (velhas.length ? `${velhas.length} de ${plan.length} não são de hoje` : `${plan.length} de hoje`) : "sem data",
+      plan.map((p) => `${esc(ROTULO_PLANILHA[p.fonte] || p.fonte)}: ${dataPlanilha(p) ? esc(dataCurta(dataPlanilha(p))) : "sem data"}`).join(" • ")),
+    saudeItem(fila === null ? "atencao" : parados.length ? "atencao" : "ok", "Pedidos ao notebook", fila === null ? "não lidos" : fila.length ? `${fila.length} na fila` : "fila vazia",
+      parados.length ? `${parados.length} esperando há mais de 10 min` : "Consolidar, exportar, planejamento, automações…"),
+    saudeItem(ativos ? "erro" : alertasAtuais.length ? "atencao" : "ok", "Alertas do sistema", alertasAtuais.length ? `${alertasAtuais.length} ativo(s)` : "nenhum", alertasAtuais.slice(0, 2).map((a) => esc(a.titulo)).join(" • ")),
+    saudeItem(erros === "sem-tabela" ? "atencao" : dia.length ? "erro" : "ok", "Erros do site (24 h)", erros === "sem-tabela" ? "registro desligado" : erros === null ? "não lidos" : dia.length ? `${dia.length} erro(s)` : "nenhum",
+      erros === "sem-tabela" ? "Rode o supabase\\fase11_erros_site.sql no Supabase para ligar o registro." : `Versão aberta neste aparelho: ${esc(versaoAberta?.versao?.slice(0, 12) || "—")}`),
+  ];
+  corpo.innerHTML = `<div class="superficie bloco" style="min-height:0;gap:10px"><div class="linha"><h3 class="sec">Saúde do sistema</h3><span class="esp"></span><span class="mudo pequeno">Conferido ${hora(Date.now())}</span><button class="btn" id="sd-recarregar">${ico("refresh")}Conferir de novo</button></div>
+      <div class="saude-grade">${itens.join("")}</div></div>
+    <div class="superficie bloco" style="min-height:0;gap:8px"><div class="linha"><h3 class="sec">Erros do site</h3><span class="mudo pequeno">últimos ${fmt(lista.length)}</span><span class="esp"></span>${lista.length ? '<button class="btn" id="sd-limpar">Limpar erros</button>' : ""}</div>
+      <div class="mudo">Erros de JavaScript no navegador de quem estava logado: tela, mensagem e trecho técnico, sem dados da base. Clique numa linha para ver o trecho técnico. A ponte do notebook avisa o Administrador quando aparece erro novo.</div>
+      ${lista.length ? `<div class="tabela-caixa" style="max-height:420px"><table><thead><tr><th>Quando</th><th>Usuário</th><th>Site</th><th>Tela</th><th>Mensagem</th><th>Navegador</th></tr></thead><tbody>
+        ${lista.map((e, k) => `<tr data-er="${k}" style="cursor:pointer"><td>${quandoLocal(e.criado_em)}</td><td>${esc(nomes.get(e.usuario_id) || "—")}</td><td>${esc(e.site)}</td><td>${esc(e.tela || "—")}</td><td title="${esc(e.mensagem)}">${esc(e.mensagem)}</td><td>${esc(e.navegador)}</td></tr>`).join("")}</tbody></table></div>
+        <pre class="detalhe" id="sd-pilha" hidden></pre>` : `<div class="mudo">${erros === "sem-tabela" ? "Registro de erros ainda desligado (falta o SQL da fase 11)." : "Nenhum erro registrado. 👍"}</div>`}</div>`;
+  $("sd-recarregar").onclick = recarregarSaude;
+  corpo.querySelectorAll("[data-er]").forEach((tr) => (tr.onclick = () => {
+    const e = lista[Number(tr.dataset.er)], pre = $("sd-pilha");
+    corpo.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel");
+    pre.hidden = false; pre.textContent = `${e.mensagem}\n\nVersão: ${e.versao || "—"} • ${e.navegador}\n\n${e.pilha || "(sem trecho técnico)"}`;
+  }));
+  if ($("sd-limpar")) $("sd-limpar").onclick = async () => {
+    if (!confirm(`Apagar os ${fmt(lista.length)} erros registrados? Não dá para desfazer.`)) return;
+    try { await api("DELETE", "/rest/v1/erros_site?id=gt.0"); aviso("✓ Erros apagados."); } catch (e) { aviso(e.detalhe || e.message); }
+    recarregarSaude();
+  };
 }
 
 function ligarConteudo() {
@@ -5419,6 +5661,44 @@ async function verificarVersao() {
 }
 verificarVersao();
 setInterval(verificarVersao, 5 * 60000);
+
+// ---------------- Registro de erros do site (pedido do usuário, 18/12/2026) ----------------
+// Erro de JavaScript no navegador de quem está logado vai para a tabela erros_site (fase11_erros_site.sql):
+// tela, mensagem, trecho técnico sem endereços, versão e tipo de navegador — nada de senha, e-mail ou dados
+// da base. O Administrador vê em Configurações › Saúde do sistema e a ponte do notebook avisa quando aparece
+// erro novo. Máximo de 10 por abertura do site (e 30/hora na nuvem); o mesmo erro só uma vez; queda de
+// internet não é erro do site. Se a tabela ainda não existir, desiste em silêncio.
+const errosSite = { enviados: 0, vistos: new Set(), desligado: false };
+const IGNORAR_ERRO = /ResizeObserver loop|Failed to fetch|NetworkError|Load failed|AbortError|The user aborted|cancelad|Script error\.?$/i;
+function navegadorCurto() {
+  const u = navigator.userAgent, m = /(Edg|OPR|Chrome|Firefox|Version)\/(\d+)/.exec(u);
+  const nome = !m ? "outro" : m[1] === "Edg" ? "Edge" : m[1] === "OPR" ? "Opera" : m[1] === "Version" ? "Safari" : m[1];
+  return `${nome} ${m ? m[2] : ""} • ${/Android/.test(u) ? "Android" : ehIOS() ? "iOS" : /Windows/.test(u) ? "Windows" : /Mac/.test(u) ? "Mac" : "outro"}${appInstalado() ? " • app" : ""}`.slice(0, 120);
+}
+// Endereços viram só o nome do arquivo (app.js:1234:5): nada de servidor, pasta ou parâmetro.
+const limparPilha = (s) => String(s || "").replace(/(?:https?|blob|file|chrome-extension):\/\/[^\s)]*\/([^\/\s)?#]+)(?:\?[^\s):]*)?/g, "$1").slice(0, 2000);
+function registrarErro(mensagem, pilha, origem = "") {
+  try {
+    const msg = String(mensagem || "Erro sem mensagem").trim().slice(0, 500);
+    if (!sessao || errosSite.desligado || errosSite.enviados >= 10 || IGNORAR_ERRO.test(msg)) return;
+    if (origem && !String(origem).startsWith(location.origin)) return;   // extensão do navegador, não o site
+    const p = limparPilha(pilha), chave = msg + "|" + p.split("\n").slice(0, 2).join("|");
+    if (errosSite.vistos.has(chave)) return;
+    errosSite.vistos.add(chave); errosSite.enviados++;
+    api("POST", "/rest/v1/erros_site", {
+      site: /\/teste\//.test(location.pathname) ? "teste" : "oficial", versao: String(versaoAberta?.versao || "").slice(0, 40),
+      tela: String(atual || "").slice(0, 60), mensagem: msg, pilha: p, navegador: navegadorCurto(),
+    }, "return=minimal").catch((e) => { if (e && (e.status === 404 || e.status === 401 || e.status === 403)) errosSite.desligado = true; });
+  } catch { /* o registro de erro nunca pode gerar outro erro */ }
+}
+addEventListener("error", (e) => {
+  if (e.error || e.message) registrarErro(e.message || String(e.error), e.error?.stack || `${e.filename || ""}:${e.lineno || 0}:${e.colno || 0}`, e.filename || location.href);
+});
+addEventListener("unhandledrejection", (e) => {
+  const r = e.reason;
+  if (r && (r.status || r.detalhe)) return;   // resposta da nuvem já tratada pela tela (sem permissão, sem tabela…)
+  registrarErro(r?.message || String(r), r?.stack || "");
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) verificarVersao(); });
 $("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; };
 document.addEventListener("click", (e) => { if (!$("menu-conta").contains(e.target)) $("menu-conta").hidden = true; });
