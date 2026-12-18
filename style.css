@@ -655,6 +655,12 @@ body.volt-aberto .aviso{max-width:min(360px,calc(100vw - 500px))}
 .volt-painel::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;z-index:1;background:linear-gradient(90deg,#B45309,#F59E0B 30%,#FDE68A 50%,#F59E0B 70%,#B45309);background-size:200% 100%;animation:volt-corrente 2.8s linear infinite}
 @keyframes volt-abre{from{opacity:0;transform:translateY(16px) scale(.92)}}
 @keyframes volt-corrente{to{background-position:-200% 0}}
+/* 👍/👎 de cada resposta do Volt (18/12/2026): discretos até passar o mouse; o escolhido fica aceso. */
+.volt-rodape{gap:8px;align-items:center}
+.volt-voto{display:inline-flex;gap:2px;flex:none}
+.volt-voto button{background:none;border:1px solid transparent;border-radius:6px;padding:0 5px;font-size:13px;line-height:20px;cursor:pointer;filter:grayscale(1);opacity:.45}
+.volt-voto button:hover{opacity:1;filter:none;border-color:var(--line2)}
+.volt-voto button.on{opacity:1;filter:none;border-color:var(--amber);background:rgba(245,165,36,.12)}
 .volt-topo{display:flex;align-items:center;gap:11px;padding:13px 10px 11px 14px;border-bottom:1px solid var(--line);background:radial-gradient(130% 160% at 0% 0%,var(--sel) 0%,transparent 55%),var(--panel)}
 .volt-id{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .volt-id b{font-size:16px;letter-spacing:.4px;color:var(--titulo)}

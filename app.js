@@ -864,17 +864,17 @@ function desenharStatus() {
   if (!g) return;
   g.hidden = !l?.length;
   if (!l?.length) return;
-  const chave = l.map((p) => p.fonte + p.modificada).join("|") + new Date().toDateString();
+  const chave = l.map((p) => p.fonte + p.modificada + (p.extraida || "")).join("|") + new Date().toDateString();
   if (g.dataset.chave === chave) return;   // redesenha só quando a lista ou o dia mudam
   g.dataset.chave = chave;
   g.replaceChildren(Object.assign(document.createElement("span"), { textContent: "Planilhas:", className: "st-rotulo" }));
   const ordem = (p) => { const i = Object.keys(ROTULO_PLANILHA).indexOf(p.fonte); return i < 0 ? 99 : i; };
   for (const p of [...l].sort((a, b) => ordem(a) - ordem(b))) {
     const el = Object.assign(document.createElement("button"), { type: "button" });
-    const rot = ROTULO_PLANILHA[p.fonte] || p.fonte;
-    if (!p.modificada) marcar(el, "st-base alerta", `${rot}: sem data`, `${p.fonte} (${p.arquivo}): o notebook não conseguiu ler a data do arquivo nesta publicação.`);
-    else if (ehHoje(p.modificada)) marcar(el, "st-base", `${rot} hoje ${hora(Date.parse(p.modificada))}`, `${p.fonte} (${p.arquivo}): salva na pasta em ${quandoLocal(p.modificada)}. Clique para ver todas as planilhas.`);
-    else marcar(el, "st-base velha", `${rot} ${dataCurta(p.modificada)}`, `${p.fonte} (${p.arquivo}): salva na pasta em ${quandoLocal(p.modificada)}, não é de hoje. Clique para ver todas as planilhas.`);
+    const rot = ROTULO_PLANILHA[p.fonte] || p.fonte, ref = dataPlanilha(p), det = `${p.fonte} (${p.arquivo}): ${detalhePlanilha(p)}`;
+    if (!ref) marcar(el, "st-base alerta", `${rot}: sem data`, `${p.fonte} (${p.arquivo}): o notebook não conseguiu ler a data do arquivo nesta publicação.`);
+    else if (ehHoje(ref)) marcar(el, "st-base", `${rot} hoje ${hora(Date.parse(ref))}`, `${det}. Clique para ver todas as planilhas.`);
+    else marcar(el, "st-base velha", `${rot} ${dataCurta(ref)}`, `${det}; não é de hoje. Clique para ver todas as planilhas.`);
     el.onclick = () => aviso(textoPlanilhas());
     g.append(el);
   }
@@ -882,14 +882,23 @@ function desenharStatus() {
 // Rótulo curto no rodapé, na ordem em que aparecem.
 const ROTULO_PLANILHA = { "Consulta Geral SIGEM": "SIGEM", "Consolidação SIGEM": "Consolidação", "Pré-alocação": "Pré-alocação", "Comprovante eGRDT": "eGRDT", "SGP (aprovadores)": "SGP" };
 const dataCurta = (iso) => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "");
-const planilhasDaBase = () => (Array.isArray(pub?.resumo?.planilhas) ? pub.resumo.planilhas : null);
+// A Consulta Geral traz dentro dela a hora em que foi extraída do SIGEM ("Consulta Geral 18/12/2026 08:37:38"),
+// que vem na nota da base; ela vale mais que a hora em que o arquivo foi salvo na pasta.
+function extracaoSigem() {
+  const m = /Consulta Geral (\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})/.exec(base?.consulta?.sigem_note || "");
+  return m ? new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5]).toISOString() : "";
+}
+const planilhasDaBase = () => (Array.isArray(pub?.resumo?.planilhas)
+  ? pub.resumo.planilhas.map((p) => (p.fonte === "Consulta Geral SIGEM" && extracaoSigem() ? { ...p, extraida: extracaoSigem() } : p)) : null);
+const dataPlanilha = (p) => p.extraida || p.modificada || "";
+const detalhePlanilha = (p) => (p.extraida ? `extraída do SIGEM em ${quandoLocal(p.extraida)}` + (p.modificada ? ` e salva na pasta em ${quandoLocal(p.modificada)}` : "")
+  : p.modificada ? `salva na pasta em ${quandoLocal(p.modificada)}` : "data indisponível");
 const ehHoje = (iso) => new Date(iso).toDateString() === new Date().toDateString();
 function textoPlanilhas() {
   const l = planilhasDaBase();
   if (!l) return "Esta publicação não traz as datas das planilhas (só as publicadas a partir de 18/12/2026).";
   return `Planilhas da base publicada em ${quandoLocal(pub.criada_em)}: ` +
-    l.map((p) => `${p.fonte}: ${p.modificada ? quandoLocal(p.modificada) + (ehHoje(p.modificada) ? "" : " (não é de hoje)") : "data indisponível"}`).join(" • ") +
-    ". É a data em que cada arquivo foi salvo na pasta.";
+    l.map((p) => `${p.fonte}: ${detalhePlanilha(p)}${dataPlanilha(p) && !ehHoje(dataPlanilha(p)) ? " (não é de hoje)" : ""}`).join(" • ") + ".";
 }
 let statusIniciado = false, statusChecado = 0;
 async function atualizarStatus() {
@@ -3024,11 +3033,17 @@ function graficoDatas(series) {
   for (const [nome, cor, pts] of series) {
     let seg = [];
     const flush = () => { if (seg.length > 1) s += `<polyline points="${seg.join(" ")}" fill="none" style="stroke:${cor}" stroke-width="2"/>`; seg = []; };
-    for (const [d, v] of pts) { if (v === null || v === undefined) { flush(); continue; } seg.push(`${x(d).toFixed(1)},${y(v).toFixed(1)}`); s += `<circle cx="${x(d)}" cy="${y(v)}" r="3" style="fill:${cor}"><title>${nome} • ${d}: ${fmt(v)}</title></circle>`; }
+    // 3º item do ponto (opcional) = motivo de atenção: o ponto fica vazado e o motivo aparece ao passar o mouse.
+    for (const [d, v, alerta] of pts) {
+      if (v === null || v === undefined) { flush(); continue; }
+      seg.push(`${x(d).toFixed(1)},${y(v).toFixed(1)}`);
+      s += `<circle cx="${x(d)}" cy="${y(v)}" r="3" style="${alerta ? `fill:var(--panel);stroke:${cor};stroke-width:1.5` : `fill:${cor}`}"><title>${esc(`${nome} • ${d}: ${fmt(v)}${alerta ? " • atenção: " + alerta : ""}`)}</title></circle>`;
+    }
     flush();
   }
   s += `<text x="${l}" y="${H - 8}" style="fill:var(--muted)" font-size="10">${dias[0]}</text><text x="${r}" y="${H - 8}" style="fill:var(--muted)" font-size="10" text-anchor="end">${dias[dias.length - 1]}</text>`;
-  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${s}</svg><div class="leg2">${series.map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("")}</div>`;
+  const comAlerta = series.some(([, , pts]) => pts.some((p) => p[2] && p[1] !== null && p[1] !== undefined));
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${s}</svg><div class="leg2">${series.map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("")}${comAlerta ? `<span class="mudo">○ dia com atenção (passe o mouse no ponto para ver o motivo)</span>` : ""}</div>`;
 }
 function desenharIndicadores() {
   const h = extras.indicadores;
@@ -3062,7 +3077,7 @@ function desenharIndicadores() {
       + cartao("Aprovadas na última GRD", "check", COR.green, ult ? fmt(v.approved) : "—", ult ? pct(v.approved, v.total) : "")
       + cartao("Pendências operacionais", "alert", COR.gold, ult ? fmt((v.total || 0) - (v.approved || 0)) : "—")
       + cartao("Aguardando SIGEM (consultivo)", "send", COR.amber, ult && v.wait !== null ? fmt(v.wait) : "—");
-    $("i-graficos").innerHTML = `<div class="superficie bloco" style="min-height:0"><h3 class="sec">Situação documental</h3><div class="mudo">Estado último por taxonomia, entre revisões</div>${graficoDatas(IND_STATUS.map(([k, n, c]) => [n, c, obs.map((r) => [r.day, r.reliable ? r.scopes[esc_]?.[k] ?? null : null])]))}</div>
+    $("i-graficos").innerHTML = `<div class="superficie bloco" style="min-height:0"><h3 class="sec">Situação documental</h3><div class="mudo">Estado último por taxonomia, entre revisões</div>${graficoDatas(IND_STATUS.map(([k, n, c]) => [n, c, obs.map((r) => [r.day, r.scopes[esc_]?.[k] ?? null, r.reliable ? "" : r.note || "observação com alerta"])]))}</div>
       <div class="superficie bloco" style="min-height:0"><h3 class="sec">Aprovações × SIGEM</h3><div class="mudo">Classificação consultiva • mesma taxonomia + REV</div>${graficoDatas(IND_SIGEM.map(([k, n, c]) => [n, c, obs.map((r) => [r.day, r.sigem_available ? r.scopes[esc_]?.[k] ?? null : null])]))}</div>
       <div class="superficie bloco" style="min-height:0"><h3 class="sec">Volume consolidado • geral</h3><div class="mudo">Última consolidação do dia</div>${graficoDatas([["Registros", COR.amber, exe.map((r) => [r.day, r.consolidated])]])}</div>`;
     if (aba === "Histórico diário") {
@@ -3387,6 +3402,7 @@ const TIPOS_NOTIF = [
   ["planejamento", "Planejamento", "Atividade para você, atualizações, comentários e menções.", () => disponivel("Planejamento")],
   ["automacoes", "Automações", "Execução que você pediu terminou; agendadas, só quando não terminam bem ou o horário é perdido.", () => disponivel("Automações")],
   ["base", "Base nova publicada", "A cada publicação de dados novos (pode ser várias vezes por dia).", () => true],
+  ["resumo", "Resumo do dia", "Às 17h dos dias úteis: aprovados, reprovados, em análise e aguardando SIGEM, com a variação desde o dia anterior.", () => true],
   ["alertas", "Alertas do sistema", "Problema novo na central de alertas.", () => souAdmin()],
 ];
 const PADRAO_NOTIF = ["pedidos", "planejamento", "automacoes", "alertas"];
@@ -3913,6 +3929,9 @@ const voltSaudacao = () => { const h = new Date().getHours(); return h >= 5 && h
 // "maria.souza" → "Maria": o Volt chama pelo primeiro nome do usuário.
 const voltNome = () => { const p = String(sessao?.usuario || "").split(/[._\-\s]/)[0]; return p ? p[0].toUpperCase() + p.slice(1) : ""; };
 const novaConversa = () => ({ id: reqId(), title: "Nova conversa", turns: [] });
+const botoesVoto = (t, idx) => `<span class="volt-voto" role="group" aria-label="A resposta ajudou?">` +
+  [["bom", "👍", "Ajudou"], ["ruim", "👎", "Não ajudou"]].map(([v, e, d]) =>
+    `<button type="button" class="${t.voto === v ? "on" : ""}" data-voto="${idx}|${v}" title="${d}" aria-pressed="${t.voto === v}">${e}</button>`).join("") + `</span>`;
 const voltQuadro = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 const voltPausa = (ms) => new Promise((r) => setTimeout(r, ms));
 // Efeito elétrico do logotipo (eletrico.js) no Volt grande da conversa vazia. Roda só enquanto ele está na tela;
@@ -3970,7 +3989,7 @@ function montarConversa(raiz, { balao = false, aoDesenhar = null } = {}) {
       <div class="r-linha">${voltAv("mini")}<div class="resposta${a.unavailable ? " indisp" : ""}"><div class="r-texto">${esc(a.text)}</div>${ins}${met}${bars}
       ${nLinhas ? `<div class="linha"><span class="mudo">${fmt(nLinhas)} linha(s)</span><span class="esp"></span>${ver}${podeExportar() ? `<button class="btn" data-exp-as="${idx}">${ico("export")}Exportar</button>` : ""}</div>` : ""}
       ${a.advice ? `<div class="mudo">${esc(a.advice)}</div>` : ""}${acts ? `<div class="linha" style="flex-wrap:wrap;gap:6px">${acts}</div>` : ""}
-      <div class="mudo pequeno">Fonte: ${esc(a.source)}</div><div data-tab="${idx}"></div></div></div></div>`;
+      <div class="linha volt-rodape"><div class="mudo pequeno">Fonte: ${esc(a.source)}</div><span class="esp"></span>${botoesVoto(t, idx)}</div><div data-tab="${idx}"></div></div></div></div>`;
   };
   // Conversa vazia: o Volt se apresenta (com o efeito elétrico) e sugere por onde começar.
   const vazio = () => {
@@ -4013,6 +4032,17 @@ function montarConversa(raiz, { balao = false, aoDesenhar = null } = {}) {
       let a;
       try { a = await linhasDoTurno(Number(b.dataset.expAs)); } catch (e) { aviso("Não foi possível montar a tabela: " + e.message); return; }
       exportarExcel("Assistente", a.headers, a.rows, (r) => r.map((v) => v ?? ""), [["Pergunta ao assistente", conversa.turns[Number(b.dataset.expAs)]?.question ?? ""]]);
+    }));
+    // 👍/👎: fica na própria conversa (local e nuvem); o relatório semanal do Volt lista as marcadas como "não ajudou".
+    chat.querySelectorAll("[data-voto]").forEach((b) => (b.onclick = () => {
+      const [k, v] = b.dataset.voto.split("|"), t = conversa.turns[Number(k)];
+      if (!t) return;
+      t.voto = t.voto === v ? undefined : v;
+      if (!t.voto) delete t.voto;
+      b.parentElement.outerHTML = botoesVoto(t, Number(k));
+      ligarChat();
+      if (t.voto) aviso(t.voto === "bom" ? "Obrigado! Que bom que ajudou." : "Obrigado! Vou usar isso para melhorar o Volt.", 2500);
+      guardarConversa(conversa);
     }));
     chat.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => {
       const p = b.dataset.p;
