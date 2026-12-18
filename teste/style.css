@@ -448,33 +448,14 @@ th.th-col:hover{background:var(--th-hover)}
 
 /* Carregando / avisos */
 .carregando{position:fixed;inset:0;background:var(--veu);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;z-index:50}
-/* Efeito "quantum": 13 partículas em órbitas inclinadas (profundidade por escala e opacidade), em CSS puro.
-   Tamanho, cor e velocidade por variável: --q-tam, --q-cor, --q-vel. */
-.quantum{--q-tam:45px;--q-cor:var(--amber);--q-vel:1.75s;position:relative;flex:none;width:var(--q-tam);height:var(--q-tam);animation:quantum-gira calc(var(--q-vel) * 4) linear infinite}
-.quantum i{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
-.quantum i::before{content:"";position:absolute;width:17.5%;height:17.5%;border-radius:50%;background:var(--q-cor);
-  animation:quantum-orbita var(--q-vel) linear calc(var(--q-atraso, 0) * var(--q-vel)) infinite}
-.quantum i:nth-child(1){transform:rotate(8deg)}
-.quantum i:nth-child(2){transform:rotate(36deg);--q-atraso:-.4}
-.quantum i:nth-child(3){transform:rotate(72deg);--q-atraso:-.9}
-.quantum i:nth-child(4){transform:rotate(90deg);--q-atraso:-.5}
-.quantum i:nth-child(5){transform:rotate(144deg);--q-atraso:-.3}
-.quantum i:nth-child(6){transform:rotate(180deg);--q-atraso:-.2}
-.quantum i:nth-child(7){transform:rotate(216deg);--q-atraso:-.6}
-.quantum i:nth-child(8){transform:rotate(252deg);--q-atraso:-.7}
-.quantum i:nth-child(9){transform:rotate(300deg);--q-atraso:-.1}
-.quantum i:nth-child(10){transform:rotate(324deg);--q-atraso:-.8}
-.quantum i:nth-child(11){transform:rotate(335deg);--q-atraso:-1.2}
-.quantum i:nth-child(12){transform:rotate(290deg);--q-atraso:-.5}
-.quantum i:nth-child(13){transform:rotate(240deg);--q-atraso:-.2}
-@keyframes quantum-gira{to{transform:rotate(360deg)}}
-/* O movimento é linear, então os quadros de 5 em 5% do original se resumem a estes quatro pontos (mesma trajetória). */
-@keyframes quantum-orbita{
-  0%,100%{transform:translateX(calc(var(--q-tam) * .5)) scale(.73684);opacity:.65}
-  25%{transform:translateX(0) scale(.47368);opacity:.3}
-  50%{transform:translateX(calc(var(--q-tam) * -.5)) scale(.73684);opacity:.65}
-  75%{transform:translateX(0) scale(1);opacity:1}
-}
+/* Carregamento: o ícone do GRD (chip) com a corrente passando pelos pinos, aproximando e afastando (18/12/2026).
+   A classe continua "quantum" para manter os tamanhos por tela (--q-tam). O SVG vem de CHIP_CARGA em app.js. */
+.quantum{--q-tam:64px;--q-vel:1.6s;position:relative;flex:none;width:var(--q-tam);height:var(--q-tam);animation:chip-zoom var(--q-vel) ease-in-out infinite}
+.quantum svg{display:block;width:100%;height:100%;overflow:visible}
+.quantum .pino{opacity:.2;animation:chip-pino var(--q-vel) linear infinite}
+@keyframes chip-pino{0%{opacity:1}35%,100%{opacity:.2}}
+@keyframes chip-zoom{0%,100%{transform:scale(.82)}50%{transform:scale(1.08)}}
+@media (prefers-reduced-motion:reduce){.quantum{animation:none}}
 .espera{display:flex;align-items:center;gap:14px;color:var(--muted)}
 .espera .quantum,.pedido-vivo .quantum{--q-tam:28px}
 .pedido-vivo{display:flex;align-items:center;gap:12px}

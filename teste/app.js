@@ -200,8 +200,20 @@ function carregando(msg) {
   $("carregando-txt").textContent = msg || "";
   $("carregando").hidden = !msg;
 }
-// Efeito de carregamento "quantum" (13 partículas em órbita, CSS puro: .quantum em style.css).
-const QUANTUM = `<div class="quantum" aria-hidden="true">${"<i></i>".repeat(13)}</div>`;
+// Efeito de carregamento: o ícone do GRD (chip) com a corrente passando pelos pinos, aproximando e
+// afastando (.quantum em style.css). Os 20 pinos acendem em volta, um atrás do outro.
+const CHIP_CARGA = (() => {
+  const ps = [31, 40.5, 50, 59.5, 69], ciano = "#3FD0E8", ambar = "#F5A524";
+  const linhas = [...ps.map((x) => [x, 12, x, 25, ciano]), ...ps.map((y) => [75, y, 88, y, ambar]),
+    ...[...ps].reverse().map((x) => [x, 75, x, 88, ciano]), ...[...ps].reverse().map((y) => [12, y, 25, y, ciano])];
+  const pinos = linhas.map(([x1, y1, x2, y2, c], i) => `<line class="pino" style="animation-delay:calc(var(--q-vel) * ${(i / linhas.length).toFixed(2)})" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}"/>`).join("");
+  return `<svg viewBox="0 0 100 100"><g stroke-width="3" stroke-linecap="round">${pinos}</g>` +
+    `<rect x="25" y="25" width="50" height="50" rx="8" fill="#1B2530" stroke="${ciano}" stroke-width="2.5"/>` +
+    `<text x="50" y="56" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="17" fill="#F2F4F7">GRD</text>` +
+    `<line x1="38" y1="64" x2="62" y2="64" stroke="${ambar}" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+})();
+const QUANTUM = `<div class="quantum" aria-hidden="true">${CHIP_CARGA}</div>`;
+document.querySelectorAll("#carregando .quantum").forEach((q) => (q.innerHTML = CHIP_CARGA));
 const esperando = (txt) => `<div class="superficie espera">${QUANTUM}<span>${txt}</span></div>`;
 function aviso(msg, ms = 4500) {
   const d = document.createElement("div");
