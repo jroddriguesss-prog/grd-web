@@ -103,6 +103,7 @@
 
 <!-- Aplicação -->
 <div id="tela-app" class="app" hidden>
+  <button type="button" class="pular" id="pular">Pular para o conteúdo</button>
   <header class="cabecalho">
     <div class="marca">
       <span class="kicker">CONTROLE DA QUALIDADE &nbsp;/&nbsp; RNEST</span>
@@ -116,18 +117,19 @@
   <div class="barra-topo">
     <div class="trilha" id="trilha">CENTRO DE CONTROLE &nbsp;/&nbsp; INÍCIO</div>
     <div class="acoes-topo">
-      <input id="busca-global" type="search" placeholder="Pesquisa: TAG, GRD ou taxonomia">
-      <button id="btn-busca" class="icone-btn" title="Pesquisar"></button>
+      <input id="busca-global" type="search" placeholder="Pesquisa: TAG, GRD ou taxonomia" aria-label="Pesquisa geral: TAG, GRD ou taxonomia">
+      <button id="btn-busca" class="icone-btn" title="Pesquisar" aria-label="Pesquisar"></button>
       <button id="btn-tema" class="btn" type="button"></button>
       <button id="btn-tutorial" class="btn" title="Tutorial: aprenda a usar cada parte do site"></button>
-      <button id="btn-alertas" class="btn alerta-btn" hidden title="Alertas do sistema"></button>
+      <button id="btn-alertas" class="btn alerta-btn" hidden title="Alertas do sistema" aria-label="Alertas do sistema"></button>
       <div class="conta">
-        <button id="btn-conta" class="conta-btn"></button>
+        <button id="btn-conta" class="conta-btn" aria-haspopup="menu" aria-controls="menu-conta"></button>
         <div id="menu-conta" class="menu" hidden>
           <div class="menu-info" id="conta-info"></div>
           <button id="menu-minha-conta" class="menu-item">Minha conta e senha</button>
           <button id="menu-instalar" class="menu-item so-instalar">Instalar o app neste aparelho</button>
           <button id="recarregar" class="menu-item">Recarregar base</button>
+          <button id="menu-novidades" class="menu-item">Novidades</button>
           <button id="menu-tutorial" class="menu-item">Tutorial</button>
           <button id="sair" class="menu-item perigo">Sair</button>
         </div>
@@ -140,7 +142,7 @@
       <button class="nav-titulo" id="nav-recolher"><span class="ico" data-ico="menu"></span>Navegação</button>
       <nav id="nav"></nav>
     </aside>
-    <main class="conteudo" id="conteudo"></main>
+    <main class="conteudo" id="conteudo" tabindex="-1"></main>
   </div>
 
   <!-- Barra de status: preenchida pelo app.js (desenharStatus) -->
@@ -155,8 +157,8 @@
   </footer>
 </div>
 
-<div id="carregando" class="carregando" hidden><div class="quantum" aria-hidden="true"></div><span id="carregando-txt">Carregando…</span></div>
-<div id="avisos" class="avisos"></div>
+<div id="carregando" class="carregando" hidden role="status" aria-live="polite"><div class="quantum" aria-hidden="true"></div><span id="carregando-txt">Carregando…</span></div>
+<div id="avisos" class="avisos" role="status" aria-live="polite"></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

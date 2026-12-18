@@ -112,15 +112,18 @@ function encerrarTela(limpar = true) {
   atual = "Início";
 }
 
-async function sair() {
+// motivo: texto na tela de entrada; evento: o que fica na Atividade da conta. Na saída por inatividade as
+// notificações continuam chegando ao aparelho (a pessoa só foi desconectada; não tirou a conta dele).
+async function sair(motivo = "", evento = "saida") {
   const s = sessao;
+  if (s) await Promise.race([registrarAcesso(evento, s.access), new Promise((r) => setTimeout(r, 1500))]);
   sessao = null; base = null; pub = null; conversa = null; nuvemConversas = null; exportaPasta = undefined;
-  fecharFiltroColuna(); estadoColunas.clear();
+  fecharFiltroColuna(); estadoColunas.clear(); fecharAvisoInatividade();
   encerrarTela();
   esquecerSessao();
   // Conta fora do aparelho: as notificações dela param de chegar aqui (voltam no próximo login).
-  if (s) { await esquecerPushDoAparelho(s.access); try { await http("POST", "/auth/v1/logout", { corpo: {}, token: s.access }); } catch { /* sem efeito */ } }
-  mostrarLogin();
+  if (s) { if (evento !== "inatividade") await esquecerPushDoAparelho(s.access); try { await http("POST", "/auth/v1/logout", { corpo: {}, token: s.access }); } catch { /* sem efeito */ } }
+  mostrarLogin(motivo);
 }
 
 function sairComMotivo(msg) {
@@ -239,6 +242,11 @@ const ICONES = {
   kanban: '<rect x="2" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="13" rx="1"/><rect x="18" y="3" width="4" height="8" rx="1"/>',
   zap: '<path d="M13 2 4 14h7l-1 8 10-12h-7z"/>',
   link: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+  imprimir: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="1"/><path d="M7 14h10v7H7z"/>',
+  filtro: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
+  alerta: '<path d="M12 3 2 21h20z"/><path d="M12 10v5M12 18v.01"/>',
+  presente: '<rect x="3" y="8" width="18" height="5" rx="1"/><path d="M5 13v8h14v-8M12 8v13M12 8c-2-4-6-4-6-1s6 1 6 1zm0 0c2-4 6-4 6-1s-6 1-6 1z"/>',
+  escudo: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
   colunas: '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M9 4v16M15 4v16"/>',
   estrela: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   chart: '<path d="M3 3v18h19"/><rect x="6" y="13" width="3" height="5"/><rect x="12" y="9" width="3" height="9"/><rect x="18" y="4" width="3" height="14"/>',
@@ -502,6 +510,7 @@ function irPara(area, opcoes = {}, modo = "novo") {
   montarNav();
   const c = $("conteudo");
   c.scrollTop = 0;
+  c.dataset.tela = "";   // a área que abrir agora mostra o esqueleto enquanto carrega (carregandoArea)
   if (area === "Início") desenharInicio();
   else if (area === "Visão geral") desenharVisao();
   else if (area === "Central de consulta") desenharConsulta(opcoes);
@@ -730,6 +739,8 @@ function mostrarApp() {
   setTimeout(apresentarVolt, 2500);
   // Volt baixado em segundo plano, depois que a primeira tela já apareceu (fica pronto para a primeira pergunta).
   if (disponivel("Assistente Inteligente")) setTimeout(() => carregarAssist().catch(() => {}), 3000);
+  iniciarInatividade();
+  marcarNovidades();
 }
 // O tutorial troca de área sem empilhar passos no Voltar.
 const irTutorial = (area, opcoes) => irPara(area, opcoes, "trocar");
@@ -1556,6 +1567,30 @@ function ferramentasTabela(cab, est, ocultas, aoMudar) {
     desenhar();
   };
 }
+// ---------------- Estados padrão (18/12/2026) ----------------
+// Mesmo desenho para "nada encontrado", "carregando" e "não deu certo" em todas as telas.
+function estadoVazio(icone, titulo, texto = "", acoes = "", tipo = "") {
+  return `<div class="estado${tipo ? " " + tipo : ""}" role="${tipo === "erro" ? "alert" : "status"}"><span class="estado-ico" aria-hidden="true">${ico(icone)}</span>`
+    + `<b class="estado-tit">${esc(titulo)}</b>${texto ? `<span class="estado-txt">${texto}</span>` : ""}${acoes ? `<span class="estado-acoes">${acoes}</span>` : ""}</div>`;
+}
+const estadoTabela = (nLinhas, nFiltrosCol, nCols) => `<tr class="vazio-linha"><td colspan="${Math.max(1, nCols)}">${nFiltrosCol
+  ? estadoVazio("filtro", "Nenhuma linha passa nos filtros das colunas", `${fmt(nLinhas)} linha(s) antes desses filtros.`, `<button type="button" class="btn" id="tb-limpar-col">Limpar filtros das colunas</button>`)
+  : estadoVazio("search", "Nada encontrado", "Nenhum registro com os filtros desta tela. Confira a pesquisa ou clique em Limpar filtros.")}</td></tr>`;
+// Esqueleto da página enquanto a área busca os dados do notebook/nuvem (no lugar da tela cheia de carregamento):
+// a pessoa vê onde vai aparecer cada parte e pode trocar de área enquanto isso.
+const esqueleto = (texto) => `<div class="pagina esqueleto" aria-busy="true"><div class="sk sk-tit"></div><div class="sk sk-sub"></div>
+  <div class="superficie sk-barra">${'<div class="sk sk-campo"></div>'.repeat(4)}</div>
+  <div class="sk-msg" role="status">${QUANTUM}<span>${esc(texto)}</span></div>
+  <div class="superficie sk-tabela">${'<div class="sk sk-linha"></div>'.repeat(9)}</div></div>`;
+// Ao entrar na área: esqueleto. Atualização da tela já aberta (depois de um pedido, "Recarregar"): o aviso de
+// carregamento de sempre, sem apagar a tela. Quem chama continua fechando com carregando("") no finally.
+function carregandoArea(area, texto) {
+  if (atual !== area) return;
+  const c = $("conteudo");
+  if (c.dataset.tela === area) { carregando(texto); return; }
+  c.dataset.tela = area;
+  c.innerHTML = esqueleto(texto);
+}
 function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null) {
   fecharFiltroColuna();
   const est = colunasDe(cab);
@@ -1583,9 +1618,9 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
   const dica = "Clique para ordenar (A → Z, Z → A, ordem original) • ▾ ou botão direito para filtrar, como no Excel";
   caixa.innerHTML = `<table><thead><tr>${mostrar.map((i) => {
     const h = cab[i], on = est.filtros.has(i), ord = est.ordem?.col === i ? (est.ordem.desc ? "↓" : "↑") : "";
-    return `<th class="th-col" data-col="${i}" title="${dica}"><span class="th-cab"><span class="th-rot">${esc(h)}</span>${ord ? `<span class="th-ord">${ord}</span>` : ""}`
+    return `<th class="th-col" data-col="${i}" title="${dica}" tabindex="0" aria-sort="${est.ordem?.col === i ? (est.ordem.desc ? "descending" : "ascending") : "none"}"><span class="th-cab"><span class="th-rot">${esc(h)}</span>${ord ? `<span class="th-ord">${ord}</span>` : ""}`
       + `<button type="button" class="th-filtro${on ? " on" : ""}" title="${on ? "Filtro ativo nesta coluna" : "Filtrar esta coluna"}" aria-label="Filtrar a coluna ${esc(h)}">${on ? "▼" : "▾"}</button></span></th>`;
-  }).join("")}</tr></thead><tbody>${fatia.map((x, i) =>
+  }).join("")}</tr></thead><tbody>${fatia.length ? "" : estadoTabela(linhas.length, est.filtros.size, mostrar.length)}${fatia.map((x, i) =>
     `<tr data-i="${i}">${((cs) => mostrar.map((c) => cs[c] || [""]))(celulas(x)).map(([v, st]) => `<td${st ? classeStatus(v) : ""} title="${esc(v)}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   caixa.querySelectorAll("th.th-col").forEach((th) => {
     const c = Number(th.dataset.col), botao = th.querySelector(".th-filtro");
@@ -1597,8 +1632,29 @@ function tabela(cab, linhas, celulas, pagina, aoMudar, aoSelecionar, mais = null
       est.ordem = o?.col !== c ? { col: c, desc: false } : !o.desc ? { col: c, desc: true } : null;
       aoMudar(0);
     };
+    // Teclado: Enter/Espaço no cabeçalho ordena; Shift+F10 / tecla de menu abre o filtro da coluna.
+    th.onkeydown = (e) => {
+      if (e.target !== th) return;
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); th.onclick(); }
+      else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); abrir(); }
+    };
   });
-  caixa.querySelectorAll("tbody tr").forEach((tr) => (tr.onclick = () => {
+  const limparCol = $("tb-limpar-col");
+  if (limparCol) limparCol.onclick = () => { est.filtros.clear(); aoMudar(0); };
+  // Teclado nas linhas: Tab entra na tabela, setas andam, Enter/Espaço seleciona (como o clique).
+  const trs = [...caixa.querySelectorAll("tbody tr[data-i]")];
+  trs.forEach((tr, k) => (tr.tabIndex = k ? -1 : 0));
+  caixa.onkeydown = (e) => {
+    const tr = e.target.closest?.("tbody tr[data-i]");
+    if (!tr || e.target !== tr) return;
+    const k = trs.indexOf(tr), ir = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: trs.length - 1, PageDown: k + 15, PageUp: k - 15 }[e.key];
+    if (ir !== undefined) {
+      e.preventDefault();
+      const nova = trs[Math.max(0, Math.min(trs.length - 1, ir))];
+      tr.tabIndex = -1; nova.tabIndex = 0; nova.focus();
+    } else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tr.click(); }
+  };
+  caixa.querySelectorAll("tbody tr[data-i]").forEach((tr) => (tr.onclick = () => {
     caixa.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel"));
     tr.classList.add("sel");
     selCopiar(fatia[Number(tr.dataset.i)]);
@@ -2904,11 +2960,12 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
       <label>Disciplina<select id="r-disc">${opcoes(discOpcoes)}</select></label>
       <button class="btn" id="r-voltar" hidden>${ico("back")}Voltar à lista</button>
       <button class="btn" id="r-volt" hidden title="O Volt resume esta TAG em uma frase: situação, GRD, REV, SIGEM, SGP e o último comentário">${ico("bot")}Perguntar ao Volt</button>
+      <button class="btn" id="r-imprimir" hidden title="Dossiê desta TAG numa página limpa: imprima ou escolha &quot;Salvar como PDF&quot;">${ico("imprimir")}Imprimir / PDF</button>
     </div>
     <div class="mudo" id="r-titulo"></div>
     ${contagemLinha("Rastreabilidade")}${corpoTabela}</div>`;
   const lista = (pag = 0) => {
-    escolhida = null; $("r-voltar").hidden = true; $("r-volt").hidden = true; $("r-titulo").textContent = "Clique numa TAG para ver a linha do tempo completa.";
+    escolhida = null; $("r-voltar").hidden = true; $("r-volt").hidden = true; $("r-imprimir").hidden = true; $("r-titulo").textContent = "Clique numa TAG para ver a linha do tempo completa.";
     guardarOpcoes("Rastreabilidade", { termo: $("r-termo").value.trim() });
     const tm = dobrar($("r-termo").value.trim()), d = $("r-disc").value;
     const tags = [...porTag.entries()].filter(([k, rs]) => (!tm || dobrar(k).includes(tm)) && (d === "Todas" || rs.some((r) => r.raw[7] === d)));
@@ -2921,7 +2978,7 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
       }, pag, lista, (x) => { if (x) linhaTempo(x[0]); });
   };
   const linhaTempo = (k, pag = 0) => {
-    escolhida = k; $("r-voltar").hidden = false; $("r-volt").hidden = !disponivel("Assistente Inteligente");
+    escolhida = k; $("r-voltar").hidden = false; $("r-volt").hidden = !disponivel("Assistente Inteligente"); $("r-imprimir").hidden = false;
     guardarOpcoes("Rastreabilidade", { termo: k });
     const rs = [...porTag.get(k)].sort((a, b) => (Number(chaveGrd(a.raw[2])) || 0) - (Number(chaveGrd(b.raw[2])) || 0));
     $("r-titulo").innerHTML = `<b style="color:var(--amber2)">${esc(k)}</b> • linha do tempo por GRD`;
@@ -2936,9 +2993,42 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
   $("r-disc").addEventListener("change", () => lista(0));
   $("r-voltar").onclick = () => lista(0);
   $("r-volt").onclick = () => escolhida && perguntarAoVolt(`TAG ${escolhida}`);
+  $("r-imprimir").onclick = () => escolhida && imprimirDossieTag(escolhida, porTag.get(escolhida));
   ligarAbasRastro();
   const exato = String(termo).trim().toUpperCase();
   if (exato && porTag.has(exato)) linhaTempo(exato); else lista(0);
+}
+
+// ---------------- Impressão / PDF (18/12/2026) ----------------
+// O conteúdo vai para #impressao e só ele sai no papel (CSS @media print com body.imprimindo); o nome do
+// arquivo sugerido no "Salvar como PDF" é o título do documento. Ctrl+P nas outras telas também sai limpo
+// (sem menu, topo, rodapé e Volt; tabelas sem rolagem).
+function imprimirHtml(titulo, html) {
+  let el = $("impressao");
+  if (!el) { el = document.createElement("div"); el.id = "impressao"; document.body.appendChild(el); }
+  el.innerHTML = html;
+  document.body.classList.add("imprimindo");
+  const tituloAntes = document.title;
+  const fim = () => { document.body.classList.remove("imprimindo"); el.innerHTML = ""; document.title = tituloAntes; removeEventListener("afterprint", fim); };
+  addEventListener("afterprint", fim);
+  document.title = titulo;
+  setTimeout(() => { try { window.print(); } catch { fim(); } }, 60);
+}
+function imprimirDossieTag(k, registros) {
+  if (!registros?.length) return;
+  const rs = [...registros].sort((a, b) => (Number(chaveGrd(a.raw[2])) || 0) - (Number(chaveGrd(b.raw[2])) || 0));
+  const grds = [...new Set(rs.map((r) => chaveGrd(r.raw[2])))], num = grds.filter((g) => /^\d+$/.test(g)).map(Number);
+  const sit = situacaoAtual().get(baseDe(rs[0]))?.balde || "—", ult = rs[rs.length - 1];
+  const dado = (rot, val) => `<div class="imp-dado"><span>${esc(rot)}</span><b>${esc(val || "—")}</b></div>`;
+  const agora = new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  imprimirHtml(`Dossie TAG ${k}`, `<div class="imp-cab"><div><div class="imp-kicker">GRD | CENTRO DE CONTROLE · CONTROLE DA QUALIDADE · ELÉTRICA E INSTRUMENTAÇÃO</div>
+      <h1>Dossiê da TAG ${esc(k)}</h1><div class="imp-sub">Linha do tempo por GRD, com o que a base publicada sabe deste documento.</div></div><div class="imp-chip">GRD</div></div>
+    <div class="imp-resumo">${dado("Situação atual", sit)}${dado("Disciplina", rotuloDisc(rs.map((r) => r.raw[7])))}${dado("Ocorrências", fmt(rs.length))}${dado("GRDs", fmt(grds.length))}
+      ${dado("Maior GRD", num.length ? padGrd(Math.max(...num)) : "—")}${dado("Notas fiscais", nfsDe(rs))}${dado("Última REV postada", revPostada(ult))}${dado("Status SGP", ult.extra?.sgp?.text ?? "")}</div>
+    <h2>Linha do tempo</h2>
+    <table class="imp-tab"><thead><tr><th>GRD</th><th>NF</th><th>Taxonomia completa</th><th>REV</th><th>Status da GRD</th><th>Status atual</th><th>Status SIGEM</th><th>Comentário</th></tr></thead><tbody>
+      ${rs.map((r) => `<tr><td>${esc(padGrd(r.raw[2]))}</td><td>${esc(nfDe(r))}</td><td class="imp-tax">${esc(r.raw[0])}</td><td>${esc(r.raw[1])}</td><td${classeStatus(r.per_grd)}>${esc(r.per_grd)}</td><td${classeStatus(r.latest)}>${esc(r.latest)}</td><td>${esc(r.sigem ?? "")}</td><td>${esc(r.raw[5] ?? "")}</td></tr>`).join("")}</tbody></table>
+    <div class="imp-rodape">Base publicada em ${esc(quandoLocal(pub?.criada_em))} · gerado em ${esc(agora)} por ${esc(sessao?.usuario || "")} · documento de consulta: confira sempre a base mais recente no GRD.</div>`);
 }
 
 // Histórico de execuções da consolidação.
@@ -2964,12 +3054,12 @@ function desenharHistorico() {
 }
 
 async function comSecao(area, nome, titulo, sub, desenhar) {
-  carregando("Carregando " + titulo.toLowerCase() + "…");
+  carregandoArea(area, "Carregando " + titulo.toLowerCase() + "…");
   let dados;
   try { dados = await baixarSecao(nome); } catch (e) { aviso(e.message); dados = null; } finally { carregando(""); }
   if (atual !== area) return;  // o usuário já foi para outra área
   if (!dados) {
-    $("conteudo").innerHTML = `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie mudo">Dados indisponíveis nesta publicação ou sem permissão para o seu perfil.</div></div>`;
+    $("conteudo").innerHTML = `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie">${estadoVazio("alerta", "Dados indisponíveis", "Esta publicação não traz esta parte, o seu perfil não tem permissão ou a internet caiu. Clique em Recarregar para tentar de novo.", recarregarBtn, "erro")}</div></div>`;
     ligarConteudo(); return;
   }
   desenhar(dados);
@@ -3724,12 +3814,12 @@ async function desenharCartaoNotif(caixa) {
   }));
 }
 
-const semEspelho = (titulo, sub, oque) => `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie mudo">
-  ${oque} ainda não foi enviado pelo notebook. Isso acontece assim que a ponte roda (tarefa "GRD Pedidos Nuvem", sempre de plantão com o notebook ligado).<br><br>${seloNotebook()}</div></div>`;
+const semEspelho = (titulo, sub, oque) => `<div class="pagina">${secao(titulo, sub, recarregarBtn)}<div class="superficie">
+  ${estadoVazio("refresh", oque + " ainda não chegou do notebook", `Chega assim que a ponte roda (tarefa "GRD Pedidos Nuvem", sempre de plantão com o notebook ligado). Se demorar, confira o sinal do notebook e clique em Recarregar.`, seloNotebook() + recarregarBtn)}</div></div>`;
 
 // ---------------- Consolidação ----------------
 async function desenharConsolidacao() {
-  carregando("Consultando o notebook…");
+  carregandoArea("Consolidação", "Consultando o notebook…");
   let c = null;
   try { await lerNotebook(); c = await lerEspelho("consolidacao"); } catch (e) { aviso(e.message); } finally { carregando(""); }
   if (atual !== "Consolidação") return;
@@ -3831,7 +3921,7 @@ function desenharAusentes(c, pode, consolidarAgora) {
 // ---------------- Planejamento (mesmas regras de planejamento.Board) ----------------
 let planFiltro = { resp: "Todos", disc: "Todas", termo: "", minhas: false };
 async function desenharPlanejamento({ abrir } = {}) {
-  carregando("Carregando o planejamento…");
+  carregandoArea("Planejamento", "Carregando o planejamento…");
   let q = null, av = null;
   try { await lerNotebook(); [q, av] = await Promise.all([lerEspelho("planejamento"), lerEspelho("avisos:" + sessao.usuario)]); } catch (e) { aviso(e.message); } finally { carregando(""); }
   if (atual !== "Planejamento") return;
@@ -4666,7 +4756,7 @@ function agendarAu() {
 
 async function desenharAutomacoes(silencioso = false) {
   clearTimeout(au.timer);
-  if (!silencioso) { au.form = null; au.painel = false; carregando("Carregando automações…"); }
+  if (!silencioso) { au.form = null; au.painel = false; carregandoArea("Automações", "Carregando automações…"); }
   let a = null, falhou = false;
   const admin = sessao.papel === "Administrador";
   try {
@@ -5235,7 +5325,7 @@ function ligarExecucoes(a, gestor, admin) {
 
 // ---------------- Backups (somente Administrador) ----------------
 async function desenharBackups() {
-  carregando("Carregando backups…");
+  carregandoArea("Backups", "Carregando backups…");
   let b = null;
   try { await lerNotebook(); b = await lerEspelho("backups"); } catch (e) { aviso(e.message); } finally { carregando(""); }
   if (atual !== "Backups") return;
@@ -5276,7 +5366,7 @@ async function funcaoUsuarios(corpo) {
 // destino: { aba } (o nome "opcoes" aqui esconderia a função opcoes() das listas de escolha usadas nesta tela).
 function desenharConfiguracoes(destino = {}) {
   const admin = souAdmin();
-  const lista = ["Minha conta", ...(admin ? ["Saúde do sistema", "Alertas", "Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"];
+  const lista = ["Minha conta", "Atividade e segurança", ...(admin ? ["Saúde do sistema", "Alertas", "Usuários", "Manutenção", "Registro"] : []), "Meus pedidos"];
   const inicial = lista.includes(destino.aba) ? destino.aba : "Minha conta";
   $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
     ${admin ? secao("Configurações", "Conta, notificações, alertas, usuários, manutenção das áreas e pedidos ao notebook", recarregarBtn) : secao("Minha conta", "Senha, notificações e pedidos ao notebook")}
@@ -5307,12 +5397,14 @@ function desenharConfiguracoes(destino = {}) {
           try { await http("POST", "/auth/v1/token?grant_type=password", { corpo: { email: `${sessao.usuario}@${CONFIG.dominio}`, password: atualS } }); }
           catch { throw new Error("Senha atual incorreta."); }
           await api("PUT", "/auth/v1/user", { password: nova });
+          registrarAcesso("senha");
           ["cf-atual", "cf-nova", "cf-conf"].forEach((id) => ($(id).value = ""));
           aviso("✓ Senha trocada.");
         } catch (e) { aviso(e.detalhe || e.message); }
         finally { $("cf-trocar").disabled = false; }
       };
     },
+    "Atividade e segurança": () => desenharAtividade(corpo, admin),
     "Saúde do sistema": () => desenharSaude(corpo, () => telas["Saúde do sistema"]()),
     "Alertas": async () => {
       corpo.innerHTML = `<div class="superficie mudo">Verificando…</div>`;
@@ -5536,6 +5628,9 @@ $("form-login").addEventListener("submit", async (ev) => {
   try {
     carregando("Entrando…");
     await entrar($("usuario").value, $("senha").value, $("lembrar").checked);
+    marcarUso(true);
+    try { sessionStorage.setItem(CHAVE_RETOMADA, "1"); } catch { /* sem armazenamento */ }
+    registrarAcesso("entrada");
     $("senha").value = "";
     contarSenha();
     atual = "Início";
@@ -5552,6 +5647,7 @@ $("recarregar").onclick = () => { $("menu-conta").hidden = true; carregar(); };
 $("btn-tutorial").onclick = () => abrirTutorial();
 $("menu-tutorial").onclick = () => { $("menu-conta").hidden = true; abrirTutorial(); };
 $("menu-minha-conta").onclick = () => { $("menu-conta").hidden = true; irPara("Minha conta"); };
+$("menu-novidades").onclick = () => { $("menu-conta").hidden = true; abrirNovidades(); };
 
 // ---------------- Tema claro / escuro ----------------
 // A escolha fica guardada neste aparelho. Sem escolha, o site abre no escuro (a identidade do app).
@@ -5620,7 +5716,7 @@ async function instalarApp() {
 }
 $("instalar-login").onclick = instalarApp;
 $("menu-instalar").onclick = instalarApp;
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { fecharGuia(); fecharConferencia(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { fecharGuia(); fecharConferencia(); fecharNovidades(); } });
 atualizarInstalar();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => { /* sem app instalável: o site funciona igual */ });
 
@@ -5662,6 +5758,208 @@ async function verificarVersao() {
 verificarVersao();
 setInterval(verificarVersao, 5 * 60000);
 
+// ---------------- Atividade da conta (pedido do usuário, 18/12/2026) ----------------
+// Cada acesso fica anotado na tabela acessos_conta (fase12_atividade_conta.sql): entrada com senha, acesso
+// lembrado no aparelho, saída, saída por inatividade e troca de senha, com o tipo de navegador. Sem IP, sem
+// senha. A pessoa vê os próprios em Configurações › Atividade e segurança; o Administrador vê os de todos.
+// Sem a tabela na nuvem, desiste em silêncio (nada muda para quem usa).
+const siteAberto = () => (/\/teste\//.test(location.pathname) ? "teste" : "oficial");
+const CHAVE_RETOMADA = "grd-web-acesso-anotado";
+// (lista de pares: o verificador de segredos da publicação confunde o formato chave: "texto" com senha)
+const EVENTO_ACESSO = Object.fromEntries([["entrada", "Entrada com senha"], ["retomada", "Acesso lembrado neste aparelho"], ["saida", "Saída"],
+  ["inatividade", "Saída automática (sem uso)"], ["senha", "Troca de senha"]]);
+let acessosDesligado = false;
+function registrarAcesso(evento, token = null) {
+  if (acessosDesligado || !EVENTO_ACESSO[evento]) return Promise.resolve();
+  const corpo = { evento, site: siteAberto(), navegador: navegadorCurto() };
+  const ir = token ? http("POST", "/rest/v1/acessos_conta", { corpo, token, prefer: "return=minimal" }) : api("POST", "/rest/v1/acessos_conta", corpo, "return=minimal");
+  // 404 = tabela ainda não criada (fase 12); 401 (sessão vencida) não desliga: a próxima entrada anota.
+  return ir.catch((e) => { if (e && [404, 403].includes(e.status)) acessosDesligado = true; });
+}
+
+// ---------------- Saída automática por inatividade (18/12/2026) ----------------
+// Sem uso (clique, tecla, rolagem, toque ou mouse) pelo tempo escolhido, o site sai da conta neste aparelho;
+// avisa 1 minuto antes, com "Continuar conectado". O último uso é do aparelho (todas as abas do GRD contam).
+// Padrão: 2 horas; cada pessoa escolhe em Atividade e segurança (Nunca = só em computador de uso pessoal).
+const LIMITES_INATIVIDADE = [30, 60, 120, 240, 480, 0];
+const LIMITE_PADRAO = 120;
+const CHAVE_ULTIMO_USO = "grd-web-ultimo-uso";
+const textoLimite = (m) => (!m ? "nunca" : m < 60 ? `${m} minutos` : m === 60 ? "1 hora" : `${m / 60} horas`);
+const chaveLimite = () => "grd-web-inatividade:" + (sessao?.usuario || "");
+function limiteInatividade() {
+  try { const v = localStorage.getItem(chaveLimite()); if (v !== null && LIMITES_INATIVIDADE.includes(Number(v))) return Number(v); } catch { /* padrão */ }
+  return LIMITE_PADRAO;
+}
+const inat = { gravado: 0, timer: 0, contagem: 0, ligado: false };
+function marcarUso(forcar = false) {
+  const agora = Date.now();
+  if (!forcar && agora - inat.gravado < 15000) return;   // grava no máximo a cada 15 s
+  inat.gravado = agora;
+  try { localStorage.setItem(CHAVE_ULTIMO_USO, String(agora)); } catch { /* sem armazenamento: conta só esta aba */ }
+}
+function ultimoUso() { try { return Number(localStorage.getItem(CHAVE_ULTIMO_USO)) || inat.gravado || Date.now(); } catch { return inat.gravado || Date.now(); } }
+function inatividadeVencida() {
+  const lim = limiteInatividade();
+  let ultimo = 0;
+  try { ultimo = Number(localStorage.getItem(CHAVE_ULTIMO_USO)) || 0; } catch { return false; }
+  return !!(lim && ultimo && Date.now() - ultimo > lim * 60000);
+}
+function fecharAvisoInatividade() { clearInterval(inat.contagem); inat.contagem = 0; $("aviso-inat")?.remove(); }
+function avisoInatividade() {
+  if ($("aviso-inat")) return;
+  const d = document.createElement("div");
+  d.id = "aviso-inat"; d.className = "modal-fundo";
+  d.innerHTML = `<div class="modal inat" role="alertdialog" aria-modal="true" aria-labelledby="inat-tit" aria-describedby="inat-txt">
+    <div class="linha" style="gap:12px"><span class="estado-ico" aria-hidden="true">${ico("cadeado")}</span><div><h3 class="sec" id="inat-tit">Ainda está aí?</h3>
+    <div class="mudo" id="inat-txt">Sem uso há um tempo: por segurança, o site sai da sua conta em <b id="inat-seg">60</b> s.</div></div></div>
+    <div class="linha"><button class="btn" id="inat-sair">Sair agora</button><span class="esp"></span><button class="btn primario" id="inat-ficar">Continuar conectado</button></div></div>`;
+  document.body.appendChild(d);
+  $("inat-ficar").onclick = () => { marcarUso(true); fecharAvisoInatividade(); };
+  $("inat-sair").onclick = () => { fecharAvisoInatividade(); sair(); };
+  $("inat-ficar").focus();
+  const tic = () => {
+    const resta = limiteInatividade() * 60000 - (Date.now() - ultimoUso());
+    if (resta > 60000) { fecharAvisoInatividade(); return; }   // usado em outra aba
+    if (resta <= 0) { conferirInatividade(); return; }
+    const s = $("inat-seg"); if (s) s.textContent = String(Math.ceil(resta / 1000));
+  };
+  tic(); inat.contagem = setInterval(tic, 1000);
+}
+function conferirInatividade() {
+  if (!sessao || $("tela-app").hidden) { fecharAvisoInatividade(); return; }
+  const lim = limiteInatividade();
+  if (!lim) { fecharAvisoInatividade(); return; }
+  const resta = lim * 60000 - (Date.now() - ultimoUso());
+  if (resta <= 0) { fecharAvisoInatividade(); sair(`Você saiu por inatividade (${textoLimite(lim)} sem uso). Entre de novo.`, "inatividade"); }
+  else if (resta <= 60000) avisoInatividade();
+  else if ($("aviso-inat")) fecharAvisoInatividade();
+}
+function iniciarInatividade() {
+  marcarUso(true);
+  if (inat.ligado) return;
+  inat.ligado = true;
+  // Uso que conta: só com a página visível (uma aba esquecida aberta não segura a conta). O aviso aberto só
+  // fecha com o botão: mexer o mouse por acaso não basta.
+  const uso = () => { if (!document.hidden && !$("aviso-inat")) marcarUso(); };
+  ["pointerdown", "keydown", "wheel", "touchstart", "mousemove"].forEach((ev) => addEventListener(ev, uso, { passive: true, capture: true }));
+  inat.timer = setInterval(conferirInatividade, 20000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) conferirInatividade(); });   // computador acordou
+}
+
+async function desenharAtividade(corpo, admin) {
+  const lim = limiteInatividade();
+  corpo.innerHTML = `<div class="grade-3 atividade"><div class="superficie bloco" style="min-height:0;gap:8px"><h3 class="sec">${ico("escudo")} Saída automática</h3>
+      <div class="mudo">Sem uso por este tempo, o site sai da sua conta <b>neste aparelho</b> (avisa 1 minuto antes). Use "Nunca" só em computador de uso pessoal.</div>
+      <label>Sair sozinho depois de<select id="at-limite">${LIMITES_INATIVIDADE.map((m) => `<option value="${m}"${m === lim ? " selected" : ""}>${m ? textoLimite(m) + " sem uso" : "Nunca"}${m === LIMITE_PADRAO ? " (padrão)" : ""}</option>`).join("")}</select></label>
+      <div class="mudo pequeno">Fechar o navegador sem "Lembrar meu acesso" também tira a conta do aparelho. Para sair na hora: menu Conta › Sair.</div></div>
+    <div class="superficie bloco" style="min-height:0;gap:8px"><div class="linha"><h3 class="sec">Acessos recentes</h3><span class="esp"></span>
+      ${admin ? `<label class="chk"><input type="checkbox" id="at-todos"> Todos os usuários</label>` : ""}<button class="btn" id="at-atualizar">${ico("refresh")}Atualizar</button></div>
+      <div class="mudo">Entradas, saídas e troca de senha da sua conta. Se aparecer um acesso que você não reconhece, troque a senha em Minha conta e avise o Administrador.</div>
+      <div id="at-lista">${esperando("Carregando acessos…")}</div></div></div>`;
+  $("at-limite").onchange = (e) => {
+    try { localStorage.setItem(chaveLimite(), e.target.value); } catch { aviso("Não foi possível guardar a escolha neste navegador."); return; }
+    marcarUso(true);
+    aviso(Number(e.target.value) ? `✓ Neste aparelho, o site sai sozinho depois de ${textoLimite(Number(e.target.value))} sem uso.` : "✓ Saída automática desligada neste aparelho.", 4000);
+  };
+  const carregarLista = async () => {
+    const todos = !!$("at-todos")?.checked, lista = $("at-lista");
+    lista.innerHTML = esperando("Carregando acessos…");
+    let l, nomes = new Map();
+    try {
+      let uid = "";
+      try { uid = uidDoToken(sessao.access); } catch { /* sem o id: a nuvem já só entrega os próprios a quem não é Administrador */ }
+      const filtro = todos || !uid ? "" : `&usuario_id=eq.${encodeURIComponent(uid)}`;
+      [l, nomes] = await Promise.all([
+        api("GET", `/rest/v1/acessos_conta?select=usuario_id,criado_em,evento,site,navegador${filtro}&order=id.desc&limit=${todos ? 300 : 60}`),
+        todos ? api("GET", "/rest/v1/perfis?select=id,usuario").then((p) => new Map((p || []).map((x) => [x.id, x.usuario]))).catch(() => new Map()) : Promise.resolve(new Map()),
+      ]);
+    } catch (e) {
+      if (!lista.isConnected) return;
+      lista.innerHTML = e.status === 404 ? estadoVazio("escudo", "Registro de acessos ainda desligado", "Falta rodar o supabase\\fase12_atividade_conta.sql no Supabase (uma vez). Até lá, o resto do site funciona normal.")
+        : estadoVazio("alerta", "Não foi possível ler os acessos", esc(e.detalhe || e.message), "", "erro");
+      return;
+    }
+    if (!lista.isConnected) return;
+    if (!l.length) { lista.innerHTML = estadoVazio("escudo", "Nenhum acesso anotado ainda", "Os acessos passam a ser anotados a partir da próxima entrada."); return; }
+    lista.innerHTML = `<div class="tabela-caixa" style="max-height:440px"><table><thead><tr><th>Quando</th>${todos ? "<th>Usuário</th>" : ""}<th>Acesso</th><th>Site</th><th>Navegador / aparelho</th></tr></thead><tbody>
+      ${l.map((a) => `<tr class="${a.evento === "inatividade" ? "mudo" : ""}"><td>${quandoLocal(a.criado_em)}</td>${todos ? `<td>${esc(nomes.get(a.usuario_id) || "—")}</td>` : ""}<td>${esc(EVENTO_ACESSO[a.evento] || a.evento)}</td><td>${a.site === "teste" ? "teste" : "oficial"}</td><td>${esc(a.navegador || "—")}</td></tr>`).join("")}</tbody></table></div>
+      <div class="mudo pequeno">Mostrando ${fmt(l.length)} mais recentes. Os registros com mais de 180 dias são apagados sozinhos.</div>`;
+  };
+  $("at-atualizar").onclick = carregarLista;
+  if ($("at-todos")) $("at-todos").onchange = carregarLista;
+  carregarLista();
+}
+
+// ---------------- Novidades (18/12/2026) ----------------
+// O que mudou no site, em linguagem de quem usa. Item novo desde a última vez que a conta abriu a lista
+// deixa um ponto no botão Conta. Itens "admin" só aparecem para o Administrador. "ir" abre a tela.
+const NOVIDADES = [
+  { data: "2026-12-18", titulo: "Site mais profissional", itens: [
+    ["Links diretos", "O endereço acompanha a tela e os filtros: copie pelo botão de link ao lado do caminho (topo) e mande no Teams. F5 mantém a tela."],
+    ["Tabelas: Colunas, Filtros salvos e linhas por página", "Esconda colunas (o Exportar filtro leva só as visíveis), guarde filtros com nome e escolha 100, 200, 500 ou 1000 linhas por página.", ["Central de consulta"]],
+    ["Dossiê da TAG para imprimir ou salvar em PDF", "Rastreabilidade › abra uma TAG › Imprimir / PDF. Ctrl+P nas outras telas também sai limpo.", ["Rastreabilidade"]],
+    ["Atividade e segurança", "Veja suas entradas e saídas e escolha depois de quanto tempo sem uso o site sai sozinho da conta.", ["Minha conta", { aba: "Atividade e segurança" }]],
+    ["Mais rápido", "O site abre sem esperar o Volt e o tutorial, que carregam quando você usa."],
+    ["Teclado e leitura", "Tabelas navegáveis pelo teclado (Tab e setas), foco visível, cores com mais contraste e telas de \"nada encontrado\" com o que fazer."],
+    ["Saúde do sistema", "Notebook, base, planilhas, pedidos, alertas e erros do site numa tela só.", ["Configurações", { aba: "Saúde do sistema" }], "admin"],
+    ["Botão \"Publicar na pasta de controle\"", "Em Consolidação: regrava a BASE_ATUAL na pasta de controle na hora.", ["Consolidação"]],
+    ["Nota fiscal na BASE_ATUAL", "A planilha BASE_ATUAL ganhou a coluna \"Nota fiscal\" logo depois de GRD."],
+    ["Volt: 👍/👎 e resumo do dia", "Avalie as respostas do Volt; e ligue \"Resumo do dia\" nas notificações em Minha conta."],
+    ["Data das planilhas no rodapé", "O rodapé mostra de quando é cada planilha da base (SIGEM com a hora da extração); âmbar quando não é de hoje."],
+  ] },
+  { data: "2026-12-17", titulo: "Volt mais esperto e Nota fiscal em todas as telas", itens: [
+    ["Volt entende período", "\"aprovados hoje\", \"o que mudou desde ontem\", \"quais GRDs chegaram na semana\".", ["Assistente Inteligente"]],
+    ["Volt responde com uma frase direta", "Reconhece a TAG em qualquer formato, NF, \"o que falta aprovar\" e explica termos (SIGEM, SGP, REV…)."],
+    ["Coluna Nota fiscal", "Na Central de consulta, Pendências, Envio SIGEM, Rastreabilidade, Emissões, Auditoria e nas exportações.", ["Central de consulta"]],
+    ["Planilhas ausentes", "Em Consolidação: confirme se uma planilha que sumiu foi excluída, mantenha ou marque para verificar.", ["Consolidação"]],
+  ] },
+  { data: "2026-12-15", titulo: "Mudanças de status e ajustes de Pendências", itens: [
+    ["Mudanças de status", "Rastreabilidade › Mudanças de status compara a base atual com publicações anteriores.", ["Rastreabilidade", { aba: "Mudanças de status" }]],
+    ["Copiar taxonomia", "\"Copiar taxonomia\" e \"Copiar taxonomias do filtro\" em toda tabela com taxonomia."],
+    ["Registro de GRDs", "Emissões › Registro de GRDs: registre as GRDs emitidas, utilizadas e canceladas.", ["Emissões"]],
+  ] },
+];
+const chaveNovidades = () => "grd-web-novidades-vistas:" + (sessao?.usuario || "");
+const novidadesDaConta = () => NOVIDADES.map((g) => ({ ...g, itens: g.itens.filter((i) => i[3] !== "admin" || souAdmin()) })).filter((g) => g.itens.length);
+function novidadesNaoVistas() {
+  let vista = "";
+  try { vista = localStorage.getItem(chaveNovidades()) || ""; } catch { return 0; }
+  return novidadesDaConta().filter((g) => g.data > vista).reduce((s, g) => s + g.itens.length, 0);
+}
+function marcarNovidades() {
+  const n = novidadesNaoVistas();
+  $("btn-conta").classList.toggle("com-novidade", n > 0);
+  const m = $("menu-novidades");
+  if (m) m.innerHTML = `Novidades${n ? ` <span class="tb-n">${n}</span>` : ""}`;
+}
+function fecharNovidades() { $("novidades")?.remove(); }
+function abrirNovidades() {
+  fecharNovidades();
+  let vista = "";
+  try { vista = localStorage.getItem(chaveNovidades()) || ""; } catch { /* tudo como novo */ }
+  const grupos = novidadesDaConta();
+  const d = document.createElement("div");
+  d.id = "novidades"; d.className = "modal-fundo";
+  d.innerHTML = `<div class="modal novidades" role="dialog" aria-modal="true" aria-labelledby="nv-tit">
+    <div class="linha nv-topo" style="gap:10px"><span class="estado-ico" aria-hidden="true">${ico("presente")}</span><div><h3 class="sec" id="nv-tit">Novidades do GRD</h3><div class="mudo">O que mudou no site e no app. Clique num item com seta para abrir a tela.</div></div>
+      <span class="esp"></span><button class="btn" id="nv-fechar" aria-label="Fechar as novidades">${ico("fechar")}</button></div>
+    <div class="nv-lista">${grupos.map((g, gi) => `<section class="nv-grupo"><h4>${esc(new Date(g.data + "T12:00").toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" }))} · ${esc(g.titulo)}${g.data > vista ? ' <span class="nv-novo">novo</span>' : ""}</h4>
+      <ul>${g.itens.map(([t, txt, ir], ii) => { const pode = ir && (["Minha conta", "Início"].includes(ir[0]) || podeAbrir(ir[0]));
+        return `<li>${pode ? `<button type="button" class="nv-item" data-nv="${gi}|${ii}"><b>${esc(t)}</b><span>${esc(txt)}</span>${ico("expandir")}</button>` : `<div class="nv-item"><b>${esc(t)}</b><span>${esc(txt)}</span></div>`}</li>`; }).join("")}</ul></section>`).join("")}</div>
+    <div class="linha"><span class="mudo pequeno">Versão aberta: ${esc(versaoAberta?.versao?.slice(0, 12) || "—")}</span><span class="esp"></span><button class="btn primario" id="nv-ok">Entendi</button></div></div>`;
+  document.body.appendChild(d);
+  try { if (grupos[0]) localStorage.setItem(chaveNovidades(), grupos[0].data); } catch { /* sem armazenamento */ }
+  marcarNovidades();
+  d.onclick = (e) => { if (e.target === d) fecharNovidades(); };
+  $("nv-fechar").onclick = fecharNovidades;
+  $("nv-ok").onclick = fecharNovidades;
+  d.querySelectorAll("[data-nv]").forEach((b) => (b.onclick = () => {
+    const [gi, ii] = b.dataset.nv.split("|").map(Number), ir = grupos[gi].itens[ii][2];
+    fecharNovidades(); irPara(ir[0], ir[1] || {});
+  }));
+  $("nv-ok").focus();
+}
+
 // ---------------- Registro de erros do site (pedido do usuário, 18/12/2026) ----------------
 // Erro de JavaScript no navegador de quem está logado vai para a tabela erros_site (fase11_erros_site.sql):
 // tela, mensagem, trecho técnico sem endereços, versão e tipo de navegador — nada de senha, e-mail ou dados
@@ -5686,7 +5984,7 @@ function registrarErro(mensagem, pilha, origem = "") {
     if (errosSite.vistos.has(chave)) return;
     errosSite.vistos.add(chave); errosSite.enviados++;
     api("POST", "/rest/v1/erros_site", {
-      site: /\/teste\//.test(location.pathname) ? "teste" : "oficial", versao: String(versaoAberta?.versao || "").slice(0, 40),
+      site: siteAberto(), versao: String(versaoAberta?.versao || "").slice(0, 40),
       tela: String(atual || "").slice(0, 60), mensagem: msg, pilha: p, navegador: navegadorCurto(),
     }, "return=minimal").catch((e) => { if (e && (e.status === 404 || e.status === 401 || e.status === 403)) errosSite.desligado = true; });
   } catch { /* o registro de erro nunca pode gerar outro erro */ }
@@ -5700,7 +5998,9 @@ addEventListener("unhandledrejection", (e) => {
   registrarErro(r?.message || String(r), r?.stack || "");
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) verificarVersao(); });
-$("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; };
+$("btn-conta").onclick = (e) => { e.stopPropagation(); $("menu-conta").hidden = !$("menu-conta").hidden; $("btn-conta").setAttribute("aria-expanded", String(!$("menu-conta").hidden)); };
+// "Pular para o conteúdo": primeiro Tab da página; leva o foco direto para a área aberta (sem passar pelo menu).
+$("pular").onclick = () => { const c = $("conteudo"); c.focus({ preventScroll: true }); c.scrollIntoView({ block: "start" }); };
 document.addEventListener("click", (e) => { if (!$("menu-conta").contains(e.target)) $("menu-conta").hidden = true; });
 $("nav-recolher").onclick = alternarMenu;
 const buscaGlobal = () => {
@@ -5737,4 +6037,11 @@ $("usuario").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.pre
 
 // Sessão lembrada no aparelho ou só desta aba.
 try { sessao = JSON.parse(localStorage.getItem(CHAVE_SESSAO) || sessionStorage.getItem(CHAVE_SESSAO) || "null"); } catch { sessao = null; }
-if (sessao) carregar(); else mostrarLogin();
+// Sessão lembrada, mas parada além do limite de inatividade (computador dormiu, aba esquecida): sai antes de abrir.
+if (sessao && inatividadeVencida()) sair(`Você saiu por inatividade (mais de ${textoLimite(limiteInatividade())} sem uso). Entre de novo.`, "inatividade");
+else if (sessao) carregar().then(() => {
+  if (!sessao || $("tela-app").hidden) return;
+  // Acesso lembrado: anota uma vez por aba aberta (F5 não conta de novo).
+  try { if (!sessionStorage.getItem(CHAVE_RETOMADA)) { sessionStorage.setItem(CHAVE_RETOMADA, "1"); registrarAcesso("retomada"); } } catch { /* sem armazenamento */ }
+});
+else mostrarLogin();
