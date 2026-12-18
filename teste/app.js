@@ -1788,8 +1788,8 @@ function guardarOpcoes(area, opcoes) {
   if (!history.state?.grd || history.state.area !== area) return;
   try { history.replaceState({ ...history.state, opcoes }, ""); } catch { /* sem histórico */ }
 }
-function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = false, disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0, lote = false } = {}) {
-  if (lote) return desenharLote();
+function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = false, disc = "Todas", situacao = "Todos", conf = false, ultRev = false, ultEnvio = false, pagina = 0, lote = false, aba = "" } = {}) {
+  if (lote || aba === "Consulta em lote") return desenharLote();
   const recs = base.consulta.records;
   const discs = ["Todas", ...new Set(recs.map((r) => r.raw[7]).filter(Boolean))];
   const sts = ["Todos", ...new Set(recs.map((r) => r.per_grd).filter(Boolean))];
@@ -1820,6 +1820,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = f
       <button class="btn" id="c-pasta" disabled>${ico("folder")}Pasta original</button>
       <button class="btn" id="c-copiar" disabled>Copiar taxonomia</button>
       <button class="btn" id="c-rastro" disabled>${ico("trace")}Rastreabilidade</button>
+      <button class="btn" id="c-volt" disabled${disponivel("Assistente Inteligente") ? "" : " hidden"} title="O Volt resume este documento em uma frase: situação, GRD, REV, SIGEM, SGP e o último comentário">${ico("bot")}Perguntar ao Volt</button>
     </div></div>`;
   ligarAbasConsulta();
   let escolhido = null;
@@ -1834,6 +1835,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = f
     $("c-pasta").title = visual ? "Abertura de pastas não está habilitada no perfil Visualizador" : "Copia o caminho da pasta da conferência para abrir no Windows (tecla Windows + R)";
     $("c-copiar").disabled = !r;
     $("c-rastro").disabled = !r || !disponivel("Rastreabilidade");
+    $("c-volt").disabled = !r;
   };
   const aplicar = (pag = 0) => {
     const tm = dobrar($("c-termo").value.trim()), g = $("c-grd").value.trim().replace(/^0+/, "");
@@ -1868,6 +1870,7 @@ function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = f
   $("c-pasta").onclick = () => escolhido && abrirPastaOriginal(escolhido);
   $("c-copiar").onclick = () => escolhido && copiar(escolhido.raw[0], "Taxonomia copiada");
   $("c-rastro").onclick = () => escolhido && irPara("Rastreabilidade", { termo: escolhido.tag });
+  $("c-volt").onclick = () => escolhido && perguntarAoVolt(String(escolhido.tag || "").trim() ? `TAG ${String(escolhido.tag).trim()}` : `Taxonomia ${escolhido.raw[0]}`);
   aplicar(Number(pagina) || 0);
 }
 
@@ -2671,11 +2674,12 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
       <label style="flex:1">TAG / documento<input id="r-termo" type="search" placeholder="Digite a TAG (ex.: MCE-19-0002)" value="${esc(termo)}"></label>
       <label>Disciplina<select id="r-disc">${opcoes(discOpcoes)}</select></label>
       <button class="btn" id="r-voltar" hidden>${ico("back")}Voltar à lista</button>
+      <button class="btn" id="r-volt" hidden title="O Volt resume esta TAG em uma frase: situação, GRD, REV, SIGEM, SGP e o último comentário">${ico("bot")}Perguntar ao Volt</button>
     </div>
     <div class="mudo" id="r-titulo"></div>
     ${contagemLinha("Rastreabilidade")}${corpoTabela}</div>`;
   const lista = (pag = 0) => {
-    escolhida = null; $("r-voltar").hidden = true; $("r-titulo").textContent = "Clique numa TAG para ver a linha do tempo completa.";
+    escolhida = null; $("r-voltar").hidden = true; $("r-volt").hidden = true; $("r-titulo").textContent = "Clique numa TAG para ver a linha do tempo completa.";
     const tm = dobrar($("r-termo").value.trim()), d = $("r-disc").value;
     const tags = [...porTag.entries()].filter(([k, rs]) => (!tm || dobrar(k).includes(tm)) && (d === "Todas" || rs.some((r) => r.raw[7] === d)));
     $("contagem").textContent = `${fmt(tags.length)} TAG(s) no filtro • ${fmt(porTag.size)} na base`;
@@ -2687,7 +2691,7 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
       }, pag, lista, (x) => { if (x) linhaTempo(x[0]); });
   };
   const linhaTempo = (k, pag = 0) => {
-    escolhida = k; $("r-voltar").hidden = false;
+    escolhida = k; $("r-voltar").hidden = false; $("r-volt").hidden = !disponivel("Assistente Inteligente");
     const rs = [...porTag.get(k)].sort((a, b) => (Number(chaveGrd(a.raw[2])) || 0) - (Number(chaveGrd(b.raw[2])) || 0));
     $("r-titulo").innerHTML = `<b style="color:var(--amber2)">${esc(k)}</b> • linha do tempo por GRD`;
     $("contagem").textContent = `${fmt(rs.length)} ocorrência(s)`;
@@ -2700,6 +2704,7 @@ function desenharRastreabilidade({ termo = "", aba = "Linha do tempo por TAG" } 
   comAtraso($("r-termo"), () => lista(0));
   $("r-disc").addEventListener("change", () => lista(0));
   $("r-voltar").onclick = () => lista(0);
+  $("r-volt").onclick = () => escolhida && perguntarAoVolt(`TAG ${escolhida}`);
   ligarAbasRastro();
   const exato = String(termo).trim().toUpperCase();
   if (exato && porTag.has(exato)) linhaTempo(exato); else lista(0);
@@ -4187,6 +4192,17 @@ function abrirVolt() {
   p.querySelector('[data-as="cheia"]').onclick = () => { fecharVolt(false); irPara("Assistente Inteligente"); };
   p.querySelector(".volt-topo").addEventListener("click", (e) => { if (e.target.closest('[data-as="base"]')) atualizarBase(); });
   montarConversa(p.querySelector(".volt-corpo"), { balao: true });
+}
+// "Perguntar ao Volt" de uma tela (Central de consulta, Rastreabilidade): abre o balão (no celular, a tela cheia) e já
+// faz a pergunta na conversa atual. A tela de onde veio fica como está.
+async function perguntarAoVolt(texto) {
+  if (!sessao || !disponivel("Assistente Inteligente")) return;
+  if (estreito.matches || atual === "Assistente Inteligente") { if (atual !== "Assistente Inteligente") irPara("Assistente Inteligente"); }
+  else abrirVolt();
+  // espera o balão montar e a pergunta anterior terminar (até ~15 s), para não perder o clique
+  for (let i = 0; i < 300 && (!voltUi?.conectado() || voltConsulta); i++) await new Promise((r) => setTimeout(r, 50));
+  if (voltUi?.conectado() && !voltConsulta) voltUi.perguntar(texto);
+  else aviso("O Volt ainda está respondendo a pergunta anterior. Tente de novo em instantes.");
 }
 function fecharVolt(focar = true) {
   pararAuras("balao");
