@@ -847,6 +847,24 @@ function desenharStatus() {
   if (!pub) return;
   if (baseNova) marcar(b, "st-base alerta", "⬆ Base nova disponível: clique para carregar", `Publicada em ${quandoLocal(baseNova.criada_em)}.`);
   else marcar(b, "st-base", `Base publicada em ${quandoLocal(pub.criada_em)}`, (baseVerificada ? `Verificada às ${hora(baseVerificada)}. ` : "") + "Clique para verificar agora se há base nova.");
+  // Data da planilha do SIGEM usada na base aberta (publicações a partir de 18/12/2026 trazem a lista).
+  const s = $("st-sigem"), sg = planilhaSigem();
+  if (!s) return;
+  s.hidden = !sg;
+  if (!sg) return;
+  if (!sg.modificada) marcar(s, "st-base alerta", "SIGEM: data indisponível", "O notebook não conseguiu ler a data da planilha Consulta Geral SIGEM nesta publicação. Clique para ver as planilhas da base.");
+  else if (ehHoje(sg.modificada)) marcar(s, "st-base", `Planilha SIGEM de ${quandoLocal(sg.modificada)}`, "Data em que a planilha Consulta Geral SIGEM foi salva na pasta, usada nesta base. Clique para ver todas as planilhas.");
+  else marcar(s, "st-base alerta", `Planilha SIGEM de ${quandoLocal(sg.modificada)} (não é de hoje)`, "A planilha Consulta Geral SIGEM desta base não foi atualizada hoje. Clique para ver todas as planilhas.");
+}
+const planilhasDaBase = () => (Array.isArray(pub?.resumo?.planilhas) ? pub.resumo.planilhas : null);
+const planilhaSigem = () => planilhasDaBase()?.find((p) => p.fonte === "Consulta Geral SIGEM") || null;
+const ehHoje = (iso) => new Date(iso).toDateString() === new Date().toDateString();
+function textoPlanilhas() {
+  const l = planilhasDaBase();
+  if (!l) return "Esta publicação não traz as datas das planilhas (só as publicadas a partir de 18/12/2026).";
+  return `Planilhas da base publicada em ${quandoLocal(pub.criada_em)}: ` +
+    l.map((p) => `${p.fonte}: ${p.modificada ? quandoLocal(p.modificada) + (ehHoje(p.modificada) ? "" : " (não é de hoje)") : "data indisponível"}`).join(" • ") +
+    ". É a data em que cada arquivo foi salvo na pasta.";
 }
 let statusIniciado = false, statusChecado = 0;
 async function atualizarStatus() {
@@ -861,6 +879,7 @@ function iniciarStatus() {
   statusIniciado = true;
   statusChecado = Date.now();   // carregar() acabou de ler o notebook e a base
   $("st-base").onclick = () => (baseNova ? atualizarBase() : verificarBaseNova(true));
+  $("st-sigem").onclick = () => aviso(textoPlanilhas());
   setInterval(atualizarStatus, 2 * 60000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) atualizarStatus(); });
 }
@@ -3814,7 +3833,7 @@ async function linhasDoTurno(k) {
 async function modeloAssistente(pergunta, anterior) {
   let alvo = null;
   try { alvo = Assist.parse(pergunta, anterior); } catch { alvo = null; }
-  const ext = { user: sessao.usuario, history: permitido("Indicadores") ? extras.indicadores : null };
+  const ext = { user: sessao.usuario, history: permitido("Indicadores") ? extras.indicadores : null, planilhas: planilhasDaBase() };
   if (alvo?.topic === "audit") ext.audit = permitido("Auditoria") ? await baixarSecao("auditoria") : null;
   if (alvo && ["my_work", "team_work"].includes(alvo.topic) && permitido("Planejamento")) { try { ext.work = await lerEspelho("planejamento"); } catch { ext.work = null; } }
   if (alvo?.topic === "novidades") { try { ext.mudancas = await mudancasDoPeriodo(alvo.term); } catch { ext.mudancas = null; } }
