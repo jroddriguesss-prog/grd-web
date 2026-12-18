@@ -1332,13 +1332,14 @@ const RESPOSTAS = [
   [/^(?!.*\b(?:export\w*|baix\w*|download)\b)(?:(?=.*\b(?:planilhas?|consulta geral)\b)(?=.*\b(?:de quando|quando|data|hora|atualizad\w*|atualizac\w*|de hoje)\b)|.*\b(?:(?:data|atualizacao) (?:do|da) sigem|sigem (?:esta|ta|foi|e) (?:atualizad\w*|de quando|de hoje)|sigem (?:atualizad\w*|de quando))\b)/,
     (md) => {
       const l = md.planilhas, hoje = (iso) => new Date(iso).toDateString() === new Date().toDateString();
-      const quandoP = (p) => (p.modificada ? fmtData(p.modificada) + (hoje(p.modificada) ? " (hoje)" : " (não é de hoje)") : "data indisponível");
+      const ref = (p) => p.extraida || p.modificada;   // a Consulta Geral traz a hora em que foi extraída do SIGEM
+      const quandoP = (p) => (ref(p) ? fmtData(ref(p)) + (hoje(ref(p)) ? " (hoje)" : " (não é de hoje)") : "data indisponível");
       if (!l || !l.length) return pronta(md, "Esta base foi publicada antes de o notebook passar a registrar a data das planilhas. Na próxima publicação a data aparece aqui e no rodapé do site (“Planilha SIGEM de …”).", { source: fonteBase(md) });
       const sg = l.find((p) => p.fonte === "Consulta Geral SIGEM"), outras = l.filter((p) => p !== sg);
-      const txt = (sg ? `A planilha Consulta Geral SIGEM usada nesta base foi salva em ${quandoP(sg)}.` : "Esta base não usa a planilha Consulta Geral SIGEM.") +
+      const txt = (sg ? (sg.extraida ? `A planilha Consulta Geral SIGEM usada nesta base foi extraída do SIGEM em ${quandoP(sg)}${sg.modificada ? " e salva na pasta em " + fmtData(sg.modificada) : ""}.` : `A planilha Consulta Geral SIGEM usada nesta base foi salva em ${quandoP(sg)}.`) : "Esta base não usa a planilha Consulta Geral SIGEM.") +
         (outras.length ? " As outras planilhas: " + outras.map((p) => `${p.fonte}, ${quandoP(p)}`).join("; ") + "." : "") +
-        " É a data em que cada arquivo foi salvo na pasta; ela também aparece no rodapé do site.";
-      const velha = sg && (!sg.modificada || !hoje(sg.modificada));
+        (outras.length ? " Para as outras, é a data em que o arquivo foi salvo na pasta." : "") + " As datas também aparecem no rodapé do site.";
+      const velha = sg && (!ref(sg) || !hoje(ref(sg)));
       return pronta(md, txt, { source: fonteBase(md), insights: velha ? [["warning", "Planilha do SIGEM", "A Consulta Geral SIGEM desta base não é de hoje: a situação SIGEM pode estar desatualizada."]] : [],
         actions: [["O que falta enviar ao SIGEM?", "Aguardando envio SIGEM"]] });
     }],
