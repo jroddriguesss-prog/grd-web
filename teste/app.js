@@ -847,17 +847,30 @@ function desenharStatus() {
   if (!pub) return;
   if (baseNova) marcar(b, "st-base alerta", "⬆ Base nova disponível: clique para carregar", `Publicada em ${quandoLocal(baseNova.criada_em)}.`);
   else marcar(b, "st-base", `Base publicada em ${quandoLocal(pub.criada_em)}`, (baseVerificada ? `Verificada às ${hora(baseVerificada)}. ` : "") + "Clique para verificar agora se há base nova.");
-  // Data da planilha do SIGEM usada na base aberta (publicações a partir de 18/12/2026 trazem a lista).
-  const s = $("st-sigem"), sg = planilhaSigem();
-  if (!s) return;
-  s.hidden = !sg;
-  if (!sg) return;
-  if (!sg.modificada) marcar(s, "st-base alerta", "SIGEM: data indisponível", "O notebook não conseguiu ler a data da planilha Consulta Geral SIGEM nesta publicação. Clique para ver as planilhas da base.");
-  else if (ehHoje(sg.modificada)) marcar(s, "st-base", `Planilha SIGEM de ${quandoLocal(sg.modificada)}`, "Data em que a planilha Consulta Geral SIGEM foi salva na pasta, usada nesta base. Clique para ver todas as planilhas.");
-  else marcar(s, "st-base alerta", `Planilha SIGEM de ${quandoLocal(sg.modificada)} (não é de hoje)`, "A planilha Consulta Geral SIGEM desta base não foi atualizada hoje. Clique para ver todas as planilhas.");
+  // Data de cada planilha base usada na base aberta (publicações a partir de 18/12/2026 trazem a lista).
+  const g = $("st-planilhas"), l = planilhasDaBase();
+  if (!g) return;
+  g.hidden = !l?.length;
+  if (!l?.length) return;
+  const chave = l.map((p) => p.fonte + p.modificada).join("|") + new Date().toDateString();
+  if (g.dataset.chave === chave) return;   // redesenha só quando a lista ou o dia mudam
+  g.dataset.chave = chave;
+  g.replaceChildren(Object.assign(document.createElement("span"), { textContent: "Planilhas:", className: "st-rotulo" }));
+  const ordem = (p) => { const i = Object.keys(ROTULO_PLANILHA).indexOf(p.fonte); return i < 0 ? 99 : i; };
+  for (const p of [...l].sort((a, b) => ordem(a) - ordem(b))) {
+    const el = Object.assign(document.createElement("button"), { type: "button" });
+    const rot = ROTULO_PLANILHA[p.fonte] || p.fonte;
+    if (!p.modificada) marcar(el, "st-base alerta", `${rot}: sem data`, `${p.fonte} (${p.arquivo}): o notebook não conseguiu ler a data do arquivo nesta publicação.`);
+    else if (ehHoje(p.modificada)) marcar(el, "st-base", `${rot} hoje ${hora(Date.parse(p.modificada))}`, `${p.fonte} (${p.arquivo}): salva na pasta em ${quandoLocal(p.modificada)}. Clique para ver todas as planilhas.`);
+    else marcar(el, "st-base velha", `${rot} ${dataCurta(p.modificada)}`, `${p.fonte} (${p.arquivo}): salva na pasta em ${quandoLocal(p.modificada)}, não é de hoje. Clique para ver todas as planilhas.`);
+    el.onclick = () => aviso(textoPlanilhas());
+    g.append(el);
+  }
 }
+// Rótulo curto no rodapé, na ordem em que aparecem.
+const ROTULO_PLANILHA = { "Consulta Geral SIGEM": "SIGEM", "Consolidação SIGEM": "Consolidação", "Pré-alocação": "Pré-alocação", "Comprovante eGRDT": "eGRDT", "SGP (aprovadores)": "SGP" };
+const dataCurta = (iso) => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "");
 const planilhasDaBase = () => (Array.isArray(pub?.resumo?.planilhas) ? pub.resumo.planilhas : null);
-const planilhaSigem = () => planilhasDaBase()?.find((p) => p.fonte === "Consulta Geral SIGEM") || null;
 const ehHoje = (iso) => new Date(iso).toDateString() === new Date().toDateString();
 function textoPlanilhas() {
   const l = planilhasDaBase();
@@ -879,7 +892,6 @@ function iniciarStatus() {
   statusIniciado = true;
   statusChecado = Date.now();   // carregar() acabou de ler o notebook e a base
   $("st-base").onclick = () => (baseNova ? atualizarBase() : verificarBaseNova(true));
-  $("st-sigem").onclick = () => aviso(textoPlanilhas());
   setInterval(atualizarStatus, 2 * 60000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) atualizarStatus(); });
 }
