@@ -231,6 +231,10 @@ input[type=checkbox]{min-height:0;accent-color:var(--amber);width:16px;height:16
 .rodape .st-base{cursor:pointer}
 .rodape .st-base:hover{color:var(--amber2);text-decoration:underline}
 .rodape .atalhos,.rodape .versao{white-space:nowrap}
+.rodape{flex-wrap:wrap;row-gap:2px}
+.rodape .st-planilhas{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px}
+.rodape .st-planilhas[hidden]{display:none}
+.rodape .st.velha{color:var(--amber2)}
 @media (hover:none){.rodape .atalhos{display:none}}
 
 /* ---------- Componentes ---------- */
@@ -839,6 +843,7 @@ body.volt-aberto .aviso{max-width:min(360px,calc(100vw - 500px))}
   .tabela-caixa{max-height:65vh}
   .rodape{flex-wrap:wrap;gap:4px 12px}
   .rodape .esp{display:none}
+  .rodape .st-planilhas{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none}
   .estado{text-align:left;align-items:flex-start}
   .rosca svg{width:150px;height:150px}
   /* Faixa de áreas no celular: todas visíveis, mesmo com grupo ou menu recolhido no computador. */
