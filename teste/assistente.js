@@ -66,7 +66,7 @@ export function preparar(base, ext = {}) {
   return {
     m, records: m.consulta.records, totals: t, exact, last, publication_pending: pubPending,
     send_safe: !!(m.sigem_available && !pubPending && !["errors", "missing", "scan_alerts"].some((k) => t[k])),
-    extra_notes: m.consulta.extra_notes || [], audit: ext.audit ?? undefined, history: ext.history || null, work: ext.work || null, user: ext.user || "", mudancas: ext.mudancas,
+    extra_notes: m.consulta.extra_notes || [], audit: ext.audit ?? undefined, history: ext.history || null, work: ext.work || null, user: ext.user || "", mudancas: ext.mudancas, planilhas: ext.planilhas || null,
     get current() { let c = CUR.get(this.records); if (!c) CUR.set(this.records, (c = currentDocuments(this.records))); return c; },
   };
 }
@@ -1328,6 +1328,20 @@ const RESPOSTAS = [
     (md) => ajuda(md, "Eu sou o Volt ⚡, o assistente do GRD. Não uso IA externa: calculo as respostas aqui no navegador, lendo a base publicada, sem alterar nada. Pergunte do seu jeito, por exemplo:")],
   [/(?:^| )piadas?(?: |$)/, (md) => pronta(md, "Sou melhor com relatórios do que com piadas 😅 Mas posso te mostrar como está a base agora.", { actions: [["Resumo geral", "Resumo geral"]] })],
   [/^(?:que|qual) (?:dia|data) (?:e )?(?:hoje)?$|^(?:que|quantas) horas (?:sao|e)$|^hoje e que dia$|^que dia e hoje$/, (md) => { const d = new Date(); return pronta(md, `Hoje é ${d.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}, ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.`); }],
+  // "de quando é a planilha do SIGEM?", "a consulta geral está atualizada?", "data da planilha"
+  [/^(?!.*\b(?:export\w*|baix\w*|download)\b)(?:(?=.*\b(?:planilhas?|consulta geral)\b)(?=.*\b(?:de quando|quando|data|hora|atualizad\w*|atualizac\w*|de hoje)\b)|.*\b(?:(?:data|atualizacao) (?:do|da) sigem|sigem (?:esta|ta|foi|e) (?:atualizad\w*|de quando|de hoje)|sigem (?:atualizad\w*|de quando))\b)/,
+    (md) => {
+      const l = md.planilhas, hoje = (iso) => new Date(iso).toDateString() === new Date().toDateString();
+      const quandoP = (p) => (p.modificada ? fmtData(p.modificada) + (hoje(p.modificada) ? " (hoje)" : " (não é de hoje)") : "data indisponível");
+      if (!l || !l.length) return pronta(md, "Esta base foi publicada antes de o notebook passar a registrar a data das planilhas. Na próxima publicação a data aparece aqui e no rodapé do site (“Planilha SIGEM de …”).", { source: fonteBase(md) });
+      const sg = l.find((p) => p.fonte === "Consulta Geral SIGEM"), outras = l.filter((p) => p !== sg);
+      const txt = (sg ? `A planilha Consulta Geral SIGEM usada nesta base foi salva em ${quandoP(sg)}.` : "Esta base não usa a planilha Consulta Geral SIGEM.") +
+        (outras.length ? " As outras planilhas: " + outras.map((p) => `${p.fonte}, ${quandoP(p)}`).join("; ") + "." : "") +
+        " É a data em que cada arquivo foi salvo na pasta; ela também aparece no rodapé do site.";
+      const velha = sg && (!sg.modificada || !hoje(sg.modificada));
+      return pronta(md, txt, { source: fonteBase(md), insights: velha ? [["warning", "Planilha do SIGEM", "A Consulta Geral SIGEM desta base não é de hoje: a situação SIGEM pode estar desatualizada."]] : [],
+        actions: [["O que falta enviar ao SIGEM?", "Aguardando envio SIGEM"]] });
+    }],
   [/\b(?:quando|que horas|que dia|data|hora)\b.*\b(?:base|dados|consolid\w*|publica\w*|atualiz\w*)\b|\b(?:base|dados|informac\w*)\b.*\b(?:de quando|atualizad\w*|recentes?)\b|^(?:ultima|ultimo) (?:atualizacao|consolidacao|publicacao)$|^(?:ta|esta|estao|sao) atualizad\w*/,
     (md) => pronta(md, `Os dados que eu uso são da consolidação de ${fmtData(md.m.last_run || md.m.consulta.loaded_at)}. A consolidação roda sozinha a cada 30 minutos em dias úteis; quando sai uma base mais nova, aparece “Base nova disponível” no alto do Assistente.`, {
       source: fonteBase(md), insights: md.publication_pending ? [["warning", "Publicação", "A última consolidação indicou publicação pendente. Confira o Diagnóstico da base."]] : [],
