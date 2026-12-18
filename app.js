@@ -3812,7 +3812,31 @@ async function modeloAssistente(pergunta, anterior) {
   const ext = { user: sessao.usuario, history: permitido("Indicadores") ? extras.indicadores : null };
   if (alvo?.topic === "audit") ext.audit = permitido("Auditoria") ? await baixarSecao("auditoria") : null;
   if (alvo && ["my_work", "team_work"].includes(alvo.topic) && permitido("Planejamento")) { try { ext.work = await lerEspelho("planejamento"); } catch { ext.work = null; } }
+  if (alvo?.topic === "novidades") { try { ext.mudancas = await mudancasDoPeriodo(alvo.term); } catch { ext.mudancas = null; } }
   return Assist.preparar(base, ext);
+}
+// "O que mudou hoje/ontem/nos últimos N dias" para o Volt: a base não tem a data de cada relatório, então compara a
+// publicação anterior ao período com a base aberta (ou, para "ontem", com a última publicação de antes de hoje).
+// A nuvem guarda as 10 últimas publicações: se o período começa antes delas, compara desde a mais antiga e avisa.
+async function mudancasDoPeriodo(periodo) {
+  if (!pub || !permitido("Rastreabilidade")) return null;
+  const pubs = await listarPublicacoes();   // mais nova primeiro
+  if (!pubs.length) return null;
+  const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+  const dia = 864e5, h0 = hoje.getTime();
+  const inicio = periodo === "hoje" ? h0 : periodo === "ontem" || periodo === "desde ontem" ? h0 - dia : h0 - (Number(periodo) - 1) * dia;
+  const antesDe = (t) => pubs.find((p) => Date.parse(p.criada_em) < t);
+  let ate = pub, nova = situacaoAtual();
+  if (periodo === "ontem") {
+    const p = antesDe(h0);
+    if (!p) return { itens: [], desde: pub.criada_em, ate: pub.criada_em, nota: "A nuvem não tem publicação de antes de hoje para comparar." };
+    if (p.pasta !== pub.pasta) { ate = p; nova = await situacaoDaPublicacao(p.pasta); }
+  }
+  let contra = antesDe(inicio), nota = "";
+  if (!contra) { contra = pubs[pubs.length - 1]; nota = `A nuvem guarda só as 10 últimas publicações: comparei desde a mais antiga (${quandoLocal(contra?.criada_em)})`; }
+  if (!contra || contra.pasta === ate.pasta || Date.parse(contra.criada_em) >= Date.parse(ate.criada_em)) return { itens: [], desde: contra?.criada_em || ate.criada_em, ate: ate.criada_em, nota };
+  const antiga = await situacaoDaPublicacao(contra.pasta);
+  return { itens: compararSituacoes(antiga, nova), desde: contra.criada_em, ate: ate.criada_em, nota };
 }
 // Cada análise rápida com o seu ícone (as análises e os textos vêm do motor, em assistente.js).
 const ICONE_ANALISE = { "Painel executivo": "painel", "Mapa documental": "mapa", "Fila de tratamento": "fila", "Dossiê por TAG": "tag",
