@@ -750,6 +750,28 @@ body.volt-aberto .aviso{max-width:min(360px,calc(100vw - 500px))}
 .guia-passos{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;line-height:1.45}
 @media (display-mode: standalone){.so-instalar{display:none!important}}
 
+/* Exportar: janela "Como exportar?" (formato do anexo, da tela ou modelo salvo) */
+.modal.exportar{max-width:640px;max-height:calc(100vh - 32px);overflow:auto;gap:10px}
+.modal.exportar h3.sec{display:flex;align-items:center;gap:8px;margin:0}
+.modal.exportar h3.sec svg.i{color:var(--amber)}
+.ex-opcoes{display:flex;flex-direction:column;gap:6px}
+.ex-op{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:2px 10px;padding:8px 10px;border:1px solid var(--line);border-radius:4px;cursor:pointer}
+.ex-op:hover{background:var(--hover2)}
+.ex-op:has(input:checked){border-color:var(--amber);background:var(--sel)}
+.ex-op input{margin:0;accent-color:var(--amber)}
+.ex-op>.mudo{grid-column:2/4}
+.ex-op .ex-apagar{padding:0 8px;min-height:24px}
+.ex-editor{display:flex;flex-direction:column;gap:8px}
+.ex-lista{list-style:none;margin:0;padding:0;max-height:min(320px,40vh);overflow:auto;border:1px solid var(--line);border-radius:4px}
+.ex-lista li{display:flex;align-items:center;gap:6px;padding:3px 6px 3px 10px;border-bottom:1px solid var(--grade)}
+.ex-lista li:last-child{border-bottom:0}
+.ex-lista li label{flex:1;display:flex;align-items:center;gap:8px;cursor:pointer;min-width:0}
+.ex-lista li input{accent-color:var(--amber)}
+.ex-lista li.off label{color:var(--desab-txt)}
+.ex-lista .btn{padding:0 9px;min-height:26px}
+.ex-salvar{display:flex;flex-direction:column;gap:4px}
+@media (max-width:560px){.modal.exportar{padding:12px}.ex-lista{max-height:34vh}}
+
 /* Voltar (como o painel do app) */
 .btn.voltar{padding:6px 10px;flex:none}
 
