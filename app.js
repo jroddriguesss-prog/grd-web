@@ -921,8 +921,9 @@ function desenharStatus() {
   else if (!rede.ok) marcar(n, "ruim", "● Nuvem: sem conexão", `Sem resposta da nuvem às ${hora(rede.em)}. Confira a internet; o site tenta de novo sozinho.`);
   else marcar(n, "bom", "● Nuvem conectada" + (rede.ms !== null ? ` · ${rede.ms} ms` : ""), `Tempo de resposta da última consulta à nuvem, há ${haQuanto(rede.em)}.`);
   if (!notebook) marcar(nb, "ruim", "● Notebook: sem sinal", "A ponte do notebook não deu sinal. Pedidos ficam na fila e são executados quando ele ligar.");
-  else if (notebookOnline()) marcar(nb, "bom", "● Notebook ligado", `Visto há ${haQuanto(Date.parse(notebook.visto_em))}. Pedidos são executados em poucos segundos.`);
-  else marcar(nb, "alerta", "● Notebook desligado", `Visto pela última vez em ${quandoLocal(notebook.visto_em)}. Pedidos ficam na fila por até 2 horas.`);
+  else if (notebookOnline()) marcar(nb, "bom", notebook.ocupado ? "● Notebook ligado • ocupado" : "● Notebook ligado",
+    `Visto há ${haQuanto(Date.parse(notebook.visto_em))}. ` + (notebook.ocupado ? `Agora: ${notebook.ocupado}. Outros pedidos começam quando terminar.` : "Pedidos são executados em poucos segundos."));
+  else marcar(nb, "alerta", "● Notebook sem sinal", `Sem sinal desde ${quandoLocal(notebook.visto_em)}: desligado, suspenso, sem internet ou com a ponte parada. Pedidos ficam na fila por até 2 horas.`);
   b.hidden = !pub;
   if (!pub) return;
   if (baseNova) marcar(b, "st-base alerta", "⬆ Base nova disponível: clique para carregar", `Publicada em ${quandoLocal(baseNova.criada_em)}.`);
@@ -3570,8 +3571,8 @@ const notebookOnline = () => !!notebook && Date.now() - Date.parse(notebook.vist
 function seloNotebook() {
   if (!notebook) return `<span class="selo-nb off" title="A ponte do notebook ainda não enviou sinal.">● Notebook: sem sinal</span>`;
   const seg = Math.max(0, Math.round((Date.now() - Date.parse(notebook.visto_em)) / 1000));
-  return notebookOnline() ? `<span class="selo-nb on" title="Pedidos começam a ser executados em poucos segundos.">● Notebook ligado • visto há ${seg < 60 ? seg + " s" : Math.round(seg / 60) + " min"}${notebook.consolidando ? " • consolidando agora (pedidos de consolidação aguardam terminar)" : ""}</span>`
-    : `<span class="selo-nb off" title="Pedidos ficam na fila por até 2 horas e são executados quando o notebook ligar.">● Notebook desligado • visto ${quandoLocal(notebook.visto_em)}</span>`;
+  return notebookOnline() ? `<span class="selo-nb on" title="Pedidos começam a ser executados em poucos segundos.">● Notebook ligado • visto há ${seg < 60 ? seg + " s" : Math.round(seg / 60) + " min"}${notebook.ocupado ? ` • ocupado: ${esc(notebook.ocupado)} (outros pedidos esperam terminar)` : notebook.consolidando ? " • consolidando agora (pedidos de consolidação aguardam terminar)" : ""}</span>`
+    : `<span class="selo-nb off" title="Desligado, suspenso, sem internet ou com a ponte parada. Pedidos ficam na fila por até 2 horas e são executados quando o sinal voltar.">● Notebook sem sinal • visto ${quandoLocal(notebook.visto_em)}</span>`;
 }
 async function lerEspelho(chave) {
   const r = await api("GET", `/rest/v1/espelho?select=dados,atualizado_em&chave=eq.${encodeURIComponent(chave)}`);
