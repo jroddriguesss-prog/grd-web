@@ -1854,7 +1854,9 @@ function largurasExcel(cab, matriz) {
     return Math.max(10, Math.min(65, m));
   });
 }
-function planilhaXml(cab, matriz, { larguras, filtro = false, congelar = false, selecionada = false, ocultas = [], altura = 34 }) {
+// tabela = true: a área vira uma TABELA do Excel (estilo TableStyleMedium2, como o anexo dos e-mails programados),
+// com o filtro da própria tabela; o cabeçalho fica com as cores do estilo (s=5: só quebra de linha).
+function planilhaXml(cab, matriz, { larguras, filtro = false, congelar = false, selecionada = false, ocultas = [], altura = 34, tabela = false }) {
   const area = "A1:" + colunaExcel(Math.max(1, cab.length) - 1) + (matriz.length + 1);
   const letras = cab.map((_, j) => colunaExcel(j));
   const xml = [`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="${NS_PLANILHA}" xmlns:r="${NS_RELACAO}">`,
@@ -1862,17 +1864,36 @@ function planilhaXml(cab, matriz, { larguras, filtro = false, congelar = false, 
     congelar ? `<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>` : "",
     `</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>`,
     `<cols>${larguras.map((w, j) => `<col min="${j + 1}" max="${j + 1}" width="${w}" customWidth="1"${ocultas.includes(j) ? ' hidden="1"' : ""}/>`).join("")}</cols>`,
-    `<sheetData><row r="1" ht="${altura}" customHeight="1">${cab.map((h, j) => celulaTexto(letras[j] + 1, String(h), 1)).join("")}</row>`];
+    `<sheetData><row r="1" ht="${altura}" customHeight="1">${cab.map((h, j) => celulaTexto(letras[j] + 1, String(h), tabela ? 5 : 1)).join("")}</row>`];
   matriz.forEach((linha, i) => {
     const r = i + 2;
     let s = `<row r="${r}">`;
     for (let j = 0; j < letras.length; j++) s += celulaXlsx(letras[j] + r, linha[j]);
     xml.push(s + "</row>");
   });
-  xml.push("</sheetData>", filtro ? `<autoFilter ref="${area}"/>` : "",
+  xml.push("</sheetData>", filtro && !tabela ? `<autoFilter ref="${area}"/>` : "",
     `<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`,
-    `<ignoredErrors><ignoredError sqref="${area}" numberStoredAsText="1"/></ignoredErrors></worksheet>`);
+    `<ignoredErrors><ignoredError sqref="${area}" numberStoredAsText="1"/></ignoredErrors>`,
+    tabela ? `<tableParts count="1"><tablePart r:id="rId1"/></tableParts>` : "", `</worksheet>`);
   return xml.join("");
+}
+// Parte xl/tables/tableN.xml. Os nomes das colunas precisam ser iguais ao texto do cabeçalho e únicos.
+function tabelaXml(id, nome, cab, nLinhas) {
+  const ref = "A1:" + colunaExcel(Math.max(1, cab.length) - 1) + (Math.max(1, nLinhas) + 1);
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<table xmlns="${NS_PLANILHA}" id="${id}" name="${nome}" displayName="${nome}" ref="${ref}" totalsRowShown="0">`
+    + `<autoFilter ref="${ref}"/><tableColumns count="${cab.length}">${cab.map((h, j) => `<tableColumn id="${j + 1}" name="${xmlAtributo(h)}"/>`).join("")}</tableColumns>`
+    + `<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/></table>`;
+}
+// Cabeçalho de tabela: uma linha só, sem vazio e sem repetir (o Excel compara sem diferenciar maiúsculas).
+function cabecalhoTabela(cab) {
+  const vistos = new Set();
+  return cab.map((h, j) => {
+    const base = String(h ?? "").replace(XML_INVALIDO, "").replace(/\s+/g, " ").trim().slice(0, 250) || `Coluna ${j + 1}`;
+    let n = base, k = 2;
+    while (vistos.has(n.toLowerCase())) n = `${base} (${k++})`;
+    vistos.add(n.toLowerCase());
+    return n;
+  });
 }
 const ESTILOS_XLSX = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="${NS_PLANILHA}"><numFmts count="3"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy hh:mm"/><numFmt numFmtId="166" formatCode="dd/mm/yyyy hh:mm:ss"/></numFmts>`
@@ -1880,10 +1901,11 @@ const ESTILOS_XLSX = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   + `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF132C40"/><bgColor indexed="64"/></patternFill></fill></fills>`
   + `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>`
   + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-  + `<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
+  + `<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
   + `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>`
   + `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`
-  + `<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>`
+  + `<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`
+  + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs>`
   + `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium9" defaultPivotStyle="PivotStyleLight16"/></styleSheet>`;
 // Pacote .xlsx = ZIP com as partes XML. Comprime com o deflate do navegador; sem ele, guarda sem compressão.
 const TABELA_CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -1917,14 +1939,19 @@ async function zipar(partes) {
   fim.setUint32(12, tamCentral, true); fim.setUint32(16, pos, true);
   return new Blob([...blocos, ...central, new Uint8Array(fim.buffer)], { type: TIPO_XLSX });
 }
+// abas: [{ nome, xml, filtro?: "$A$1:..." (autofiltro), tabela?: { cab, linhas } (aba gerada com planilhaXml(..., {tabela: true})) }]
 async function montarXlsx(abas) {
   const cabXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`;
   const iso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const tipoPlanilha = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+  // Tabelas: tbGRD na primeira, tbGRD2, tbGRD3… nas seguintes (nome único no arquivo, como pede o Excel).
+  let nt = 0;
+  const tabelas = abas.map((a, i) => (a.tabela ? { aba: i, id: ++nt, nome: nt === 1 ? "tbGRD" : "tbGRD" + nt, ...a.tabela } : null)).filter(Boolean);
   return zipar([
     ["[Content_Types].xml", cabXml + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>`
       + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`
       + abas.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${tipoPlanilha}"/>`).join("")
+      + tabelas.map((t) => `<Override PartName="/xl/tables/table${t.id}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>`).join("")
       + `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
       + `<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`],
     ["_rels/.rels", cabXml + `<Relationships xmlns="${NS_PACOTE}"><Relationship Id="rId1" Type="${NS_RELACAO}/officeDocument" Target="xl/workbook.xml"/>`
@@ -1941,8 +1968,19 @@ async function montarXlsx(abas) {
       + `<Relationship Id="rId${abas.length + 1}" Type="${NS_RELACAO}/styles" Target="styles.xml"/></Relationships>`],
     ["xl/styles.xml", ESTILOS_XLSX],
     ...abas.map((a, i) => [`xl/worksheets/sheet${i + 1}.xml`, a.xml]),
+    ...tabelas.flatMap((t) => [
+      [`xl/worksheets/_rels/sheet${t.aba + 1}.xml.rels`, cabXml + `<Relationships xmlns="${NS_PACOTE}"><Relationship Id="rId1" Type="${NS_RELACAO}/table" Target="../tables/table${t.id}.xml"/></Relationships>`],
+      [`xl/tables/table${t.id}.xml`, tabelaXml(t.id, t.nome, t.cab, t.linhas)],
+    ]),
   ]);
 }
+// Aba de dados em tabela (formato do anexo dos e-mails) — usada por todas as exportações.
+function abaTabela(nome, cab, matriz, { selecionada = false, ocultas = [], altura = 34 } = {}) {
+  const c = cabecalhoTabela(cab);
+  return { nome, xml: planilhaXml(c, matriz, { larguras: largurasExcel(c, matriz), congelar: true, selecionada, ocultas, altura, tabela: true }), tabela: { cab: c, linhas: matriz.length } };
+}
+// Aba FILTRO (Item / Valor), como a do anexo: cabeçalho azul-escuro em negrito.
+const abaFiltro = (info, nome = "FILTRO") => ({ nome, xml: planilhaXml(["Item", "Valor"], info, { larguras: [42, 110] }) });
 function baixarArquivo(blob, arquivo) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -1961,35 +1999,227 @@ function filtrosDaTela() {
   });
   return out;
 }
-// opcoes: aba (nome da 1ª aba), ocultas (títulos das colunas que ficam ocultas), altura (do cabeçalho).
+// ===== Formato das exportações (21/12/2026: "quero que quando eu exporto, em qualquer botão, seja o mesmo
+// formato, em tabela e que as colunas sejam estruturadas da mesma forma" + "há uma forma de fazer com que eu
+// escolha como deve ser exportado?"). Todo botão de exportar abre a janela de escolha:
+//   • Igual ao anexo do e-mail — as 18 colunas do anexo dos e-mails programados (planilha_ultimo_envio.py), na
+//     mesma ordem e com os mesmos valores do arquivo do app (publicacao.export_discipline);
+//   • Anexo + colunas desta tela — as 18 e, no fim, o que a tela tem a mais;
+//   • Como está na tela — as colunas e nomes da tela;
+//   • modelos salvos pela pessoa (Personalizado → marcar, ordenar e salvar com um nome; ficam neste aparelho).
+// O arquivo sai sempre como TABELA do Excel (TableStyleMedium2, cabeçalho congelado) + aba FILTRO (Item/Valor).
+// As opções do anexo só aparecem nas exportações de documentos (linhas que são registros da base).
+const COLUNAS_ANEXO = ["RIR", "REV", "GRD", "Nota fiscal", "AP", "RP", "Comentário", "Taxonomia sem revisão", "Status última conferência", "Status SIGEM",
+  "Disciplina", "Arquivo", "Disciplina da taxonomia", "Validação da disciplina", "Situação da fonte", "Pré-alocação", "eGRDT / comprovante", "Comentário de recusa SIGEM"];
+// Colunas de um registro (c.r = registro, c.comp = complementos SIGEM). As 18 do anexo primeiro, depois as do site.
+const CATALOGO_REGISTRO = new Map([
+  ["RIR", (c) => c.r.raw[0]], ["REV", (c) => c.r.raw[1]], ["GRD", (c) => grdTxt(c.r.raw[2])], ["Nota fiscal", (c) => nfDe(c.r)],
+  ["AP", (c) => c.r.raw[3]], ["RP", (c) => c.r.raw[4]], ["Comentário", (c) => c.r.raw[5] ?? ""],
+  ["Taxonomia sem revisão", (c) => separarRevisao(c.r.raw[0], c.r.raw[1])[0]], ["Status última conferência", (c) => c.r.latest],
+  ["Status SIGEM", (c) => c.r.sigem ?? ""], ["Disciplina", (c) => c.r.raw[7]], ["Arquivo", (c) => fonteExibida(c.r)],
+  ["Disciplina da taxonomia", (c) => c.r.raw[10]], ["Validação da disciplina", (c) => c.r.raw[11]], ["Situação da fonte", (c) => c.r.raw[12]],
+  ["Pré-alocação", (c) => c.comp[0]], ["eGRDT / comprovante", (c) => c.comp[2]], ["Comentário de recusa SIGEM", (c) => c.comp[3]],
+  ["Status desta GRD", (c) => c.r.per_grd], ["TAG / documento", (c) => c.r.tag], ["Última REV postada", (c) => revPostada(c.r)],
+  ["Data do último eGRDT", (c) => c.comp[1]], ["Tipo", (c) => (c.r.conflict ? "CONFLITO" : "CONSOLIDADO")], ["Status SGP", (c) => c.r.extra?.sgp?.text ?? ""],
+]);
+// Colunas da tela que são a mesma informação de uma coluna do registro (com outro nome na tela).
+const MESMA_COLUNA = { "Taxonomia completa": "RIR", "Taxonomia": "RIR", "Disciplina pasta": "Disciplina", "Status atual": "Status última conferência",
+  "Situação fonte": "Situação da fonte", "Fonte": "Situação da fonte", "Arquivo original": "Arquivo", "TAG": "TAG / documento", "Status da GRD": "Status desta GRD" };
+// Colunas que o arquivo do notebook (Elétrica/Instrumentação salvas no OneDrive) não tem: só o site calcula.
+const SO_NO_SITE = ["Status desta GRD", "TAG / documento", "Última REV postada", "Data do último eGRDT", "Tipo", "Status SGP"];
+// Registro da base por trás de uma linha exportada: o próprio registro ou o .record de um item do Envio SIGEM.
+function registroDaLinha(x) {
+  if (x && Array.isArray(x.raw) && "latest" in x) return [x, x.sigem];
+  if (x && x.record && Array.isArray(x.record.raw)) return [x.record, "sigem_status" in x ? statusRecusaEnvio(x) : x.record.sigem];
+  return null;
+}
+const CHAVE_EXPORTAR = "grd-web-exportar";
+function prefsExportar() {
+  try { const p = JSON.parse(localStorage.getItem(CHAVE_EXPORTAR) || "{}"); return { ultimo: p.ultimo || {}, modelos: p.modelos || {} }; }
+  catch { return { ultimo: {}, modelos: {} }; }
+}
+function salvarPrefsExportar(p) { try { localStorage.setItem(CHAVE_EXPORTAR, JSON.stringify(p)); } catch { /* só nesta sessão */ } }
+// Todas as colunas possíveis numa exportação: [{ nome, fn(ctx) }]. Documentos: as do registro (anexo primeiro) e as
+// que só a tela tem; demais exportações: as da tela.
+function colunasPossiveis(cab, comRegistro) {
+  const lista = [], vistos = new Set();
+  const add = (nome, fn) => { if (!vistos.has(nome)) { vistos.add(nome); lista.push({ nome, fn }); } };
+  if (comRegistro) COLUNAS_ANEXO.forEach((n) => add(n, CATALOGO_REGISTRO.get(n)));
+  cab.forEach((h, j) => {
+    const n = comRegistro ? MESMA_COLUNA[h] || h : h;
+    add(n, comRegistro && CATALOGO_REGISTRO.has(n) ? CATALOGO_REGISTRO.get(n) : (c) => c.tela[j]);
+  });
+  if (comRegistro) for (const [n, fn] of CATALOGO_REGISTRO) add(n, fn);
+  return lista;
+}
+// Colunas de um formato escolhido: { cols: [{nome, fn}], faltaram: [nomes do modelo que esta exportação não tem] }.
+function colunasDoFormato(f, cab, comRegistro) {
+  const todas = colunasPossiveis(cab, comRegistro), por = new Map(todas.map((c) => [c.nome, c]));
+  if (f.chave === "tela") return { cols: cab.map((h, j) => ({ nome: h, fn: (c) => c.tela[j] })), faltaram: [] };
+  if (f.chave === "anexo") return { cols: COLUNAS_ANEXO.map((n) => por.get(n)), faltaram: [] };
+  if (f.chave === "anexo_tela") {
+    const telaN = new Set(cab.map((h) => MESMA_COLUNA[h] || h));
+    return { cols: [...COLUNAS_ANEXO.map((n) => por.get(n)), ...todas.filter((c) => !COLUNAS_ANEXO.includes(c.nome) && telaN.has(c.nome))], faltaram: [] };
+  }
+  const nomes = f.colunas || [];
+  return { cols: nomes.filter((n) => por.has(n)).map((n) => por.get(n)), faltaram: nomes.filter((n) => !por.has(n)) };
+}
+// Matriz final da exportação no formato escolhido.
+function aplicarFormato(f, cab, linhas, valores, comRegistro) {
+  const { cols, faltaram } = colunasDoFormato(f, cab, comRegistro);
+  const matriz = linhas.map((l) => {
+    const rr = comRegistro ? registroDaLinha(l) : null;
+    let tela, comp;
+    const ctx = { r: rr?.[0], get tela() { return tela ?? (tela = valores(l)); }, get comp() { return comp ?? (comp = complementos(rr[0], rr[1])); } };
+    return cols.map((c) => { const v = c.fn(ctx); return v === undefined ? "" : v; });
+  });
+  return { cab: cols.map((c) => c.nome), matriz, faltaram };
+}
+const grupoExportar = (nome, comRegistro) => (comRegistro ? "documentos" : "tela:" + nome);
+// Janela "Como exportar?". Devolve { chave, rotulo, colunas? } ou null (cancelado).
+function escolherFormato({ nome, cab, comRegistro, n, nota = "" }) {
+  return new Promise((fim) => {
+    document.getElementById("dlg-exportar")?.remove();
+    const prefs = prefsExportar(), grupo = grupoExportar(nome, comRegistro);
+    const modelos = () => prefs.modelos[grupo] || [];
+    const todas = colunasPossiveis(cab, comRegistro).map((c) => c.nome);
+    const extrasTela = comRegistro ? colunasDoFormato({ chave: "anexo_tela" }, cab, true).cols.slice(COLUNAS_ANEXO.length).map((c) => c.nome) : [];
+    const fixos = [
+      ...(comRegistro ? [
+        ["anexo", "Igual ao anexo do e-mail", `As ${COLUNAS_ANEXO.length} colunas do anexo dos e-mails programados, na mesma ordem.`],
+        ["anexo_tela", "Anexo + colunas desta tela", extrasTela.length ? `As ${COLUNAS_ANEXO.length} do anexo e, no fim: ${extrasTela.join(", ")}.` : "Esta tela não tem colunas além das do anexo."],
+      ] : []),
+      ["tela", "Como está na tela", `${cab.length} coluna(s), com os nomes e a ordem desta tela.`],
+    ];
+    const rotulos = () => [...fixos.map(([k, r]) => [k, r]), ...modelos().map((m) => ["modelo:" + m.nome, m.nome]), ["personalizado", "Personalizado"]];
+    let escolha = prefs.ultimo[grupo];
+    if (!rotulos().some(([k]) => k === escolha)) escolha = comRegistro ? "anexo" : "tela";
+    const d = document.createElement("div");
+    d.id = "dlg-exportar"; d.className = "modal-fundo";
+    d.innerHTML = `<div class="modal exportar" role="dialog" aria-modal="true" aria-labelledby="ex-tit">
+      <div class="linha"><h3 class="sec" id="ex-tit">${ico("export")} Como exportar?</h3><span class="esp"></span><button class="btn" id="ex-fechar">Fechar</button></div>
+      <div class="mudo">${esc(nome.replace(/_/g, " "))} • ${fmt(n)} linha(s) • o arquivo sai como tabela do Excel, no mesmo estilo do anexo dos e-mails, com a aba FILTRO.</div>
+      <div class="ex-opcoes" id="ex-opcoes" role="radiogroup" aria-labelledby="ex-tit"></div>
+      <div class="ex-editor" id="ex-editor" hidden>
+        <div class="linha"><span class="mudo">Marque as colunas e use ↑ ↓ para a ordem.</span><span class="esp"></span><button class="btn" id="ex-todas">Todas</button><button class="btn" id="ex-nenhuma">Nenhuma</button></div>
+        <ol class="ex-lista" id="ex-lista"></ol>
+        <label class="ex-salvar">Salvar como modelo (opcional)<input id="ex-modelo" maxlength="40" placeholder="Ex.: Para o SIGEM" autocomplete="off"></label>
+      </div>
+      ${nota ? `<div class="mudo pequeno">${nota}</div>` : ""}
+      <div class="linha"><span class="mudo pequeno" id="ex-conta"></span><span class="esp"></span><button class="btn" id="ex-cancelar">Cancelar</button><button class="btn primario" id="ex-ok">${ico("export")}Exportar</button></div>
+    </div>`;
+    document.body.appendChild(d);
+    const voltarFoco = document.activeElement;
+    let ordem = [];   // editor: [{nome, on}]
+    const fechar = (v) => { d.remove(); document.removeEventListener("keydown", tecla, true); voltarFoco?.focus?.(); fim(v); };
+    const tecla = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fechar(null); } };
+    document.addEventListener("keydown", tecla, true);
+    d.onclick = (e) => { if (e.target === d) fechar(null); };
+    $("ex-fechar").onclick = $("ex-cancelar").onclick = () => fechar(null);
+    const colunasDe = (k) => {
+      if (k.startsWith("modelo:")) return modelos().find((m) => "modelo:" + m.nome === k)?.colunas || [];
+      return colunasDoFormato({ chave: k }, cab, comRegistro).cols.map((c) => c.nome);
+    };
+    const desenharLista = () => {
+      $("ex-lista").innerHTML = ordem.map((c, i) => `<li class="${c.on ? "" : "off"}"><label><input type="checkbox" data-i="${i}"${c.on ? " checked" : ""}>${esc(c.nome)}</label>`
+        + `<button class="btn" data-sobe="${i}" title="Subir" aria-label="Subir ${esc(c.nome)}"${i ? "" : " disabled"}>↑</button><button class="btn" data-desce="${i}" title="Descer" aria-label="Descer ${esc(c.nome)}"${i < ordem.length - 1 ? "" : " disabled"}>↓</button></li>`).join("");
+      $("ex-lista").querySelectorAll("input").forEach((x) => (x.onchange = () => { ordem[Number(x.dataset.i)].on = x.checked; desenharLista(); contar(); }));
+      const mover = (i, j) => { [ordem[i], ordem[j]] = [ordem[j], ordem[i]]; desenharLista(); $("ex-lista").querySelector(`[data-${j < i ? "sobe" : "desce"}="${j}"]`)?.focus(); };
+      $("ex-lista").querySelectorAll("[data-sobe]").forEach((b) => (b.onclick = () => mover(Number(b.dataset.sobe), Number(b.dataset.sobe) - 1)));
+      $("ex-lista").querySelectorAll("[data-desce]").forEach((b) => (b.onclick = () => mover(Number(b.dataset.desce), Number(b.dataset.desce) + 1)));
+    };
+    const contar = () => {
+      const k = escolha, cols = k === "personalizado" ? ordem.filter((c) => c.on).map((c) => c.nome) : colunasDe(k);
+      $("ex-conta").textContent = `${cols.length} coluna(s)`;
+      $("ex-ok").disabled = !cols.length;
+    };
+    const desenharOpcoes = () => {
+      const desc = (k) => fixos.find((f) => f[0] === k)?.[2] ?? (k === "personalizado" ? "Escolher e ordenar as colunas; pode salvar como modelo para as próximas vezes." : `${colunasDe(k).length} coluna(s) • modelo salvo neste aparelho`);
+      $("ex-opcoes").innerHTML = rotulos().map(([k, r]) => `<label class="ex-op"><input type="radio" name="ex-f" value="${esc(k)}"${k === escolha ? " checked" : ""}>`
+        + `<b>${esc(r)}</b>${k.startsWith("modelo:") ? `<button type="button" class="btn ex-apagar" data-apagar="${esc(k.slice(7))}" title="Apagar este modelo" aria-label="Apagar o modelo ${esc(r)}">✕</button>` : "<span></span>"}`
+        + `<span class="mudo pequeno">${esc(desc(k))}</span></label>`).join("");
+      $("ex-opcoes").querySelectorAll("input").forEach((x) => (x.onchange = () => selecionar(x.value)));
+      $("ex-opcoes").querySelectorAll("[data-apagar]").forEach((b) => (b.onclick = (e) => {
+        e.preventDefault();
+        const m = b.dataset.apagar;
+        if (!confirm(`Apagar o modelo "${m}"? Isso não altera nenhum arquivo já exportado.`)) return;
+        prefs.modelos[grupo] = modelos().filter((x) => x.nome !== m);
+        if (escolha === "modelo:" + m) escolha = comRegistro ? "anexo" : "tela";
+        salvarPrefsExportar(prefs); desenharOpcoes(); selecionar(escolha);
+      }));
+    };
+    const selecionar = (k) => {
+      const antes = escolha;
+      escolha = k;
+      const ed = k === "personalizado";
+      if (ed && $("ex-editor").hidden) {
+        // Começa do formato que estava marcado (colunas dele, na ordem dele) e o resto desmarcado no fim.
+        const base = colunasDe(antes === "personalizado" ? (comRegistro ? "anexo" : "tela") : antes).filter((nm) => todas.includes(nm));
+        ordem = [...base.map((nm) => ({ nome: nm, on: true })), ...todas.filter((nm) => !base.includes(nm)).map((nm) => ({ nome: nm, on: false }))];
+        desenharLista();
+      }
+      $("ex-editor").hidden = !ed;
+      contar();
+    };
+    $("ex-todas").onclick = () => { ordem.forEach((c) => (c.on = true)); desenharLista(); contar(); };
+    $("ex-nenhuma").onclick = () => { ordem.forEach((c) => (c.on = false)); desenharLista(); contar(); };
+    $("ex-ok").onclick = () => {
+      let f;
+      if (escolha === "personalizado") {
+        const cols = ordem.filter((c) => c.on).map((c) => c.nome), nm = $("ex-modelo").value.replace(/\s+/g, " ").trim();
+        if (!cols.length) return;
+        f = { chave: "personalizado", rotulo: nm ? `Modelo "${nm}"` : "Personalizado", colunas: cols };
+        if (nm) {
+          prefs.modelos[grupo] = [...modelos().filter((m) => m.nome !== nm), { nome: nm, colunas: cols }].slice(-12);
+          prefs.ultimo[grupo] = "modelo:" + nm;
+        } else prefs.ultimo[grupo] = comRegistro ? "anexo" : "tela";
+      } else {
+        const m = escolha.startsWith("modelo:") ? modelos().find((x) => "modelo:" + x.nome === escolha) : null;
+        f = m ? { chave: escolha, rotulo: `Modelo "${m.nome}"`, colunas: m.colunas } : { chave: escolha, rotulo: rotulos().find(([k]) => k === escolha)?.[1] || escolha };
+        prefs.ultimo[grupo] = escolha;
+      }
+      salvarPrefsExportar(prefs);
+      fechar(f);
+    };
+    desenharOpcoes();
+    selecionar(escolha);
+    ($("ex-opcoes").querySelector("input:checked") || $("ex-ok")).focus();
+  });
+}
+const quandoAgora = (agora) => { const d = (n) => String(n).padStart(2, "0"); return `${d(agora.getDate())}/${d(agora.getMonth() + 1)}/${agora.getFullYear()} ${d(agora.getHours())}:${d(agora.getMinutes())}:${d(agora.getSeconds())}`; };
+// opcoes: aba (nome da 1ª aba), ocultas (títulos das colunas que ficam ocultas), altura (do cabeçalho),
+// formato (já escolhido: não abre a janela), nota (texto extra na janela).
 async function exportarExcel(nome, cab, linhas, valores, filtros = [], opcoes = {}) {
   if (!podeExportar()) { aviso("Exportação não está habilitada no perfil Visualizador."); return; }
+  const comRegistro = linhas.length > 0 && linhas.every((l) => registroDaLinha(l));
+  const formato = opcoes.formato || await escolherFormato({ nome, cab, comRegistro, n: linhas.length, nota: opcoes.nota });
+  if (!formato) return;
   carregando("Gerando o arquivo do Excel…");
   await new Promise((r) => setTimeout(r, 30));   // deixa o aviso aparecer antes do trabalho
   try {
-    const matriz = linhas.map(valores);
+    const { cab: cabF, matriz, faltaram } = aplicarFormato(formato, cab, linhas, valores, comRegistro);
     const agora = new Date(), d = (n) => String(n).padStart(2, "0");
     const arquivo = `${nome}_${agora.getFullYear()}${d(agora.getMonth() + 1)}${d(agora.getDate())}_${d(agora.getHours())}${d(agora.getMinutes())}.xlsx`;
-    const aba = (opcoes.aba || nome.replace(/_/g, " ").toUpperCase()).replace(/[\\/?*[\]:']/g, " ").trim().slice(0, 31) || "DADOS";
-    const ocultas = (opcoes.ocultas || []).map((h) => cab.indexOf(h)).filter((j) => j >= 0);
+    const aba = (opcoes.aba || (comRegistro && formato.chave !== "tela" ? "CONSOLIDADO" : nome.replace(/_/g, " ").toUpperCase())).replace(/[\\/?*[\]:']/g, " ").trim().slice(0, 31) || "DADOS";
+    const ocultas = (opcoes.ocultas || []).map((h) => cabF.indexOf(h)).filter((j) => j >= 0);
     const info = [
-      ["Exportado em", `${d(agora.getDate())}/${d(agora.getMonth() + 1)}/${agora.getFullYear()} ${d(agora.getHours())}:${d(agora.getMinutes())}:${d(agora.getSeconds())}`],
+      ["Exportação", nome.replace(/_/g, " ")],
+      ["Formato", formato.rotulo],
+      ["Exportado em", quandoAgora(agora)],
       ["Exportado por", sessao?.usuario ?? ""],
       ["Área", atual],
       ["Base publicada na nuvem em", pub?.criada_em ? quandoLocal(pub.criada_em) : "—"],
       ["Linhas exportadas", linhas.length],
+      ["Colunas", cabF.length],
+      ...(faltaram.length ? [["Colunas do modelo que esta exportação não tem", faltaram.join(", ")]] : []),
       ...filtros,
       ["Consulta SIGEM", base?.consulta?.sigem_note ?? ""],
       ...(base?.consulta?.extra_notes || []).map((n) => ["Fonte complementar", n]),
       ["Aviso", "Dados da base publicada na nuvem (somente leitura). Conflitos são registros de auditoria, não consolidação oficial."],
     ];
-    const blob = await montarXlsx([
-      { nome: aba, xml: planilhaXml(cab, matriz, { larguras: largurasExcel(cab, matriz), filtro: true, congelar: true, selecionada: true, ocultas, altura: opcoes.altura || 34 }),
-        filtro: `$A$1:$${colunaExcel(Math.max(1, cab.length) - 1)}$${matriz.length + 1}` },
-      { nome: aba === "FILTROS" ? "ORIGEM" : "FILTROS", xml: planilhaXml(["Indicador", "Valor"], info, { larguras: [42, 110] }) },
-    ]);
+    const blob = await montarXlsx([abaTabela(aba, cabF, matriz, { selecionada: true, ocultas, altura: opcoes.altura || 34 }), abaFiltro(info, aba === "FILTRO" ? "ORIGEM" : "FILTRO")]);
     baixarArquivo(blob, arquivo);
-    aviso(`Exportado: ${arquivo} • ${fmt(linhas.length)} linha(s)`);
+    aviso(`Exportado: ${arquivo} • ${fmt(linhas.length)} linha(s) • ${formato.rotulo}${faltaram.length ? ` • ${faltaram.length} coluna(s) do modelo não existem nesta tela` : ""}`);
   } catch (e) {
     aviso("Não foi possível gerar o Excel: " + (e?.message || e));
   } finally {
@@ -2536,6 +2766,11 @@ async function exportarLote() {
   if (!R || L.assinatura !== assinaturaLote()) return;
   if (!podeExportar()) { aviso("Exportação não está habilitada no perfil Visualizador."); return; }
   if (R.registros.some((r) => r.conflict) && !confirm("Exportar registros conflitantes identificados para auditoria?")) return;
+  // Aba CONSOLIDADO no formato escolhido (anexo do e-mail, tela ou modelo); as demais abas saem com as colunas delas.
+  const comRegistro = R.registros.length > 0;
+  const formato = await escolherFormato({ nome: "Consulta_Lote", cab: CAB_LOTE_EXCEL, comRegistro, n: R.registros.length,
+    nota: "O formato vale para a aba CONSOLIDADO; as abas SITUAÇÃO ATUAL, NÃO LOCALIZADOS, RESUMO e ENTRADAS continuam com as colunas delas." });
+  if (!formato) return;
   carregando("Gerando o arquivo do Excel…");
   await new Promise((ok) => setTimeout(ok, 30));
   try {
@@ -2548,6 +2783,7 @@ async function exportarLote() {
       ["Primeira linha", L.primeira], ["Coluna REV", R.modo === "Taxonomia + REV" ? L.colRev.trim().toUpperCase() : ""], ["Modo", R.modo],
       ["Exportado em", `${d(agora.getDate())}/${d(agora.getMonth() + 1)}/${agora.getFullYear()} ${d(agora.getHours())}:${d(agora.getMinutes())}:${d(agora.getSeconds())}`],
       ["Exportado por", sessao?.usuario ?? ""], ["Base publicada na nuvem em", pub?.criada_em ? quandoLocal(pub.criada_em) : "—"],
+      ["Formato da aba CONSOLIDADO", formato.rotulo],
       ["Entradas", R.achados.length], ["Repetidas", R.achados.filter((a) => a.repetida).length], ["Ocorrências exportadas", R.registros.length], ["Taxonomias + REV atuais", R.atual.length],
       ...ESTADOS_LOTE.map((s) => [s, n(s)]),
       ["Filtro: Disciplina da pasta", f.disc], ["Filtro: Status desta GRD", f.status], ["Filtro: Status atual", f.situacao],
@@ -2555,16 +2791,15 @@ async function exportarLote() {
       ["Nota", "Situação atual considera a última GRD de cada taxonomia + REV em todo o banco, não apenas nos filtros. Conflitos incluídos são dados de auditoria."],
       ["Consulta SIGEM", base?.consulta?.sigem_note ?? ""], ...(base?.consulta?.extra_notes || []).map((t) => ["Fonte complementar", t]),
     ];
+    const cons = aplicarFormato(formato, CAB_LOTE_EXCEL, R.registros, valoresLoteExcel, comRegistro);
+    if (cons.faltaram.length) resumo.push(["Colunas do modelo que esta exportação não tem", cons.faltaram.join(", ")]);
     const abas = [
-      ["CONSOLIDADO", CAB_LOTE_EXCEL, R.registros.map(valoresLoteExcel)],
-      ["SITUAÇÃO ATUAL", CAB_SITUACAO, R.atual.map((s) => [s.base, s.rev, s.tag, s.grd, nfDaGrd(s.grd), s.status, s.fonte, s.n])],
-      ["NÃO LOCALIZADOS", CAB_ENTRADAS, R.achados.filter((a) => a.estado !== "ENCONTRADO").map(entrada)],
-      ["RESUMO", ["Indicador", "Valor"], resumo],
-      ["ENTRADAS", CAB_ENTRADAS, R.achados.map(entrada)],
-    ].map(([nome, cab, matriz], i) => ({
-      nome, xml: planilhaXml(cab, matriz, { larguras: nome === "RESUMO" ? [42, 110] : largurasExcel(cab, matriz), filtro: nome !== "RESUMO", congelar: true, selecionada: i === 0 }),
-      filtro: nome !== "RESUMO" ? `$A$1:$${colunaExcel(cab.length - 1)}$${matriz.length + 1}` : null,
-    }));
+      abaTabela("CONSOLIDADO", cons.cab, cons.matriz, { selecionada: true }),
+      abaTabela("SITUAÇÃO ATUAL", CAB_SITUACAO, R.atual.map((s) => [s.base, s.rev, s.tag, s.grd, nfDaGrd(s.grd), s.status, s.fonte, s.n])),
+      abaTabela("NÃO LOCALIZADOS", CAB_ENTRADAS, R.achados.filter((a) => a.estado !== "ENCONTRADO").map(entrada)),
+      abaFiltro(resumo, "RESUMO"),
+      abaTabela("ENTRADAS", CAB_ENTRADAS, R.achados.map(entrada)),
+    ];
     baixarArquivo(await montarXlsx(abas), arquivo);
     aviso(`Exportado: ${arquivo} • cinco abas de resultados e auditoria`);
   } catch (e) {
@@ -3474,18 +3709,21 @@ function desenharIndicadores() {
 // do site desde 17/12/2026 (no app/notebook ele vinha depois de RP).
 const CAB_DISCIPLINA = ["RIR", "REV", "GRD", "Nota fiscal", "AP", "RP", "Taxonomia sem revisão", "Status última conferência", "Comentário", "Status SIGEM",
   "Última REV postada", "Disciplina", "Arquivo", "Disciplina da taxonomia", "Validação da disciplina", "Situação da fonte", ...CAB_COMPLEMENTOS];
-function baixarDisciplina(disc) {
+// Desde 21/12/2026 a coluna Arquivo fica visível, como no anexo dos e-mails (o formato vem da janela de escolha).
+const nomeDisciplina = (disc) => (disc === "ELÉTRICA" ? "Consolidado_Eletrica" : "Consolidado_Instrumentacao");
+const registrosDisciplina = (disc) => base.consulta.records.filter((r) => !r.conflict && r.raw[7] === disc);
+function baixarDisciplina(disc, formato = null) {
   const ordem = (r) => { const g = chaveGrd(r.raw[2]); return /^\d+$/.test(g) ? [0, Number(g), ""] : [1, 0, g]; };
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  const lista = base.consulta.records.filter((r) => !r.conflict && r.raw[7] === disc)
+  const lista = registrosDisciplina(disc)
     .map((r) => [ordem(r), String(r.raw[0] ?? "").trim().toUpperCase(), r])
     .sort((a, b) => a[0][0] - b[0][0] || a[0][1] - b[0][1] || cmp(a[0][2], b[0][2]) || cmp(a[1], b[1]))
     .map((x) => x[2]);
-  return exportarExcel(disc === "ELÉTRICA" ? "Consolidado_Eletrica" : "Consolidado_Instrumentacao", CAB_DISCIPLINA, lista,
+  return exportarExcel(nomeDisciplina(disc), CAB_DISCIPLINA, lista,
     (r) => [r.raw[0], r.raw[1], grdTxt(r.raw[2]), nfDe(r), r.raw[3], r.raw[4], separarRevisao(r.raw[0], r.raw[1])[0], r.latest, r.raw[5], r.sigem ?? "", revPostada(r),
       r.raw[7], fonteExibida(r), r.raw[10], r.raw[11], r.raw[12], ...complementos(r, r.sigem)],
     [["Filtros", `Disciplina da pasta: ${disc} • registros consolidados (conflitos ficam de fora, como no app)`]],
-    { aba: "CONSOLIDADO", ocultas: ["Arquivo"], altura: 32 });
+    { aba: "CONSOLIDADO", altura: 32, formato });
 }
 // Exportações › Elétrica / Instrumentação na pasta de controle do OneDrive, como o app fazia
 // (<pasta de controle>\Exportacoes\<Disciplina>\<AAAA-MM-DD>): o notebook gera o arquivo com a mesma
@@ -3503,16 +3741,23 @@ const pastaDoDia = () => { const a = new Date(), d = (n) => String(n).padStart(2
 async function exportarDisciplina(disc) {
   if (!podeExportar()) { aviso("Exportação não está habilitada no perfil Visualizador."); return; }
   if (exportaPasta === undefined) await lerExportaPasta();
-  if (!exportaPasta) return baixarDisciplina(disc);
+  const n = registrosDisciplina(disc).length;
+  if (!n) { aviso(`Nenhum registro consolidado de ${NOME_DISC[disc]} na base publicada.`); return; }
+  const formato = await escolherFormato({ nome: nomeDisciplina(disc), cab: CAB_DISCIPLINA, comRegistro: true, n,
+    nota: exportaPasta ? `Salvo pelo notebook na pasta do OneDrive. Colunas que só o site calcula (${SO_NO_SITE.join(", ")}) não saem nesse arquivo; para tê-las, baixe pelo navegador.` : "" });
+  if (!formato) return;
+  if (!exportaPasta) return baixarDisciplina(disc, formato);
   const nome = NOME_DISC[disc];
   await lerNotebook();   // o sinal lido na entrada pode ter mais de 3 minutos
   if (!notebookOnline()) {
-    if (confirm(`Exportar ${nome}\n\nO notebook está sem sinal, então o arquivo não pode ser salvo agora na pasta do OneDrive.\n\nBaixar no navegador?`)) baixarDisciplina(disc);
+    if (confirm(`Exportar ${nome}\n\nO notebook está sem sinal, então o arquivo não pode ser salvo agora na pasta do OneDrive.\n\nBaixar no navegador?`)) baixarDisciplina(disc, formato);
     return;
   }
-  const fim = await pedir("exportar_disciplina", { disciplina: disc }, `Exportar ${nome} para a pasta do OneDrive`, null, 9000);
+  // O notebook regrava o arquivo pronto (colunas do app) como tabela, só com estas colunas, nesta ordem.
+  const colunas = colunasDoFormato(formato, CAB_DISCIPLINA, true).cols.map((c) => c.nome);
+  const fim = await pedir("exportar_disciplina", { disciplina: disc, colunas, ocultas: [], formato: formato.rotulo }, `Exportar ${nome} para a pasta do OneDrive`, null, 9000);
   if (!fim || ["RECUSADO", "FALHA", "EXPIRADO"].includes(fim.estado)) {
-    if (confirm(`${nome}: o arquivo não foi salvo na pasta do OneDrive.${fim?.mensagem ? "\n\n" + fim.mensagem : ""}\n\nBaixar no navegador?`)) baixarDisciplina(disc);
+    if (confirm(`${nome}: o arquivo não foi salvo na pasta do OneDrive.${fim?.mensagem ? "\n\n" + fim.mensagem : ""}\n\nBaixar no navegador?`)) baixarDisciplina(disc, formato);
   }
 }
 function desenharExportacoes() {
@@ -3546,7 +3791,7 @@ function desenharExportacoes() {
     }],
   ].filter(([area]) => permitido(area));
   $("conteudo").innerHTML = `<div class="pagina">
-    ${secao("Exportações", "Arquivos do Excel (.xlsx), no mesmo formato do app, com os dados da base publicada • conforme as áreas do seu perfil")}
+    ${secao("Exportações", "Arquivos do Excel (.xlsx) em tabela, no estilo do anexo dos e-mails • ao exportar, você escolhe as colunas: igual ao anexo, como na tela ou um modelo seu • conforme as áreas do seu perfil")}
     <div class="grade-3" data-tour="filtros">${itens.map(([area, titulo, desc, , , disc], i) => `<div class="superficie bloco" style="min-height:0;gap:8px">
       <h3 class="sec">${titulo}</h3><div class="mudo">${desc}</div>${disc && pasta ? destino(disc) : ""}<div class="mudo pequeno">Área: ${area}</div>
       <div><button class="btn primario" data-exp="${i}">${ico("export")}${disc && pasta ? "Salvar no OneDrive" : "Exportar"}</button></div></div>`).join("")}</div>
