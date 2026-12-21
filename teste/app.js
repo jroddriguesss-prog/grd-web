@@ -3145,37 +3145,67 @@ function formGrd(painel, item, proximo, aoSalvar) {
   (novo ? $("gr-num") : $("gr-desc")).focus();
 }
 
-// Marcar como cancelada: a justificativa é obrigatória (o banco também exige, fase 13).
-function cancelarGrd(painel, g, aoSalvar) {
-  painel.hidden = false;
-  painel.innerHTML = `<h3 class="sec">Cancelar a GRD ${padGrd(g.numero)}</h3>
-    <div class="mudo">${esc([g.disciplina, g.descricao].filter(Boolean).join(" • ") || "Sem descrição")} • situação atual: ${esc(g.situacao)}</div>
-    <label>Justificativa do cancelamento (obrigatória)<textarea id="gc-motivo" rows="3" maxlength="500" placeholder="Ex.: GRD emitida em duplicidade com a 00481; documentos reenviados nela."></textarea></label>
-    <div class="mudo" id="gc-conta">0/500</div>
-    <div class="linha"><button class="btn primario" id="gc-ok" disabled>${ico("cross")}Confirmar cancelamento</button><button class="btn" id="gc-voltar">Voltar</button></div>`;
-  const campo = $("gc-motivo"), b = $("gc-ok");
-  campo.oninput = () => { const n = campo.value.trim().length; $("gc-conta").textContent = `${n}/500${n < 5 ? " • mínimo 5 caracteres" : ""}`; b.disabled = n < 5; };
-  $("gc-voltar").onclick = () => { painel.hidden = true; painel.innerHTML = ""; };
-  b.onclick = async () => {
-    const motivo = campo.value.trim();
-    if (motivo.length < 5) { aviso("Informe a justificativa do cancelamento (mínimo 5 caracteres)."); campo.focus(); return; }
-    b.disabled = true;
+// Clique numa linha de GRD (Numerações, Histórico ou Registro): logo abaixo da tabela aparece a opção de
+// cancelar, com a justificativa obrigatória (o banco também exige, fase 13). GRD que ainda não está no
+// Registro de GRDs entra nele já como Cancelada. info = { disciplina, data, descricao } da linha clicada.
+function acoesGrdLinha(el, numero, info, aoMudar) {
+  if (!el) return;
+  const n = Number(numero);
+  if (!Number.isInteger(n) || n < 1 || n > 999999) { el.hidden = true; el.innerHTML = ""; return; }
+  const r = grdReg.itens.find((x) => x.numero === n), canc = r?.situacao === "Cancelada";
+  const pode = podeRegistrarGrd(), ok = grdReg.estado === "ok";
+  el.hidden = false;
+  el.innerHTML = `<div class="linha" style="align-items:center;gap:10px;flex-wrap:wrap"><b>GRD ${padGrd(n)}</b>
+      ${canc ? `<span style="color:${COR.red}"><b>Cancelada</b>${r.motivo_cancelamento ? " — " + esc(r.motivo_cancelamento) : " (sem justificativa registrada)"}</span>`
+        : r ? `<span class="mudo">Registro: ${esc(r.situacao)}</span>` : ""}
+      ${!pode ? "" : !ok ? `<span class="mudo">${grdReg.estado === "carregando" || grdReg.estado === "nao-carregado" ? "Carregando o registro de GRDs…" : grdReg.estado === "sem-tabela" ? "Registro de GRDs ainda não ativado na nuvem." : "Registro de GRDs indisponível (sem conexão com a nuvem)."}</span>`
+        : canc ? `<button class="btn" id="ea-desfazer">Desfazer cancelamento</button>` : `<button class="btn" id="ea-cancelar">${ico("cross")}Cancelar esta GRD</button>`}
+    </div><div id="ea-form"></div>`;
+  const desfazer = el.querySelector("#ea-desfazer"), cancelar = el.querySelector("#ea-cancelar");
+  if (desfazer) desfazer.onclick = async () => {
+    const volta = grdsNaBase().has(n) ? "Utilizada" : "Emitida";
+    if (!confirm(`Desfazer o cancelamento da GRD ${padGrd(n)}? Ela volta para "${volta}" e a justificativa é apagada.${r.motivo_cancelamento ? `\n\nJustificativa atual: ${r.motivo_cancelamento}` : ""}`)) return;
+    desfazer.disabled = true;
     try {
-      await api("PATCH", `/rest/v1/grd_registro?numero=eq.${Number(g.numero)}`, { situacao: "Cancelada", motivo_cancelamento: motivo }, "return=minimal");
-      await carregarGrdReg();
-      painel.hidden = true; painel.innerHTML = "";
-      aviso(`GRD ${padGrd(g.numero)} marcada como cancelada.`);
-      aoSalvar();
-    } catch (e) { aviso(erroGrdReg(e), 7000); b.disabled = false; }
+      await api("PATCH", `/rest/v1/grd_registro?numero=eq.${n}`, { situacao: volta }, "return=minimal");
+      await carregarGrdReg(); aviso(`GRD ${padGrd(n)}: cancelamento desfeito (${volta}).`); aoMudar(n);
+    } catch (e) { aviso(erroGrdReg(e), 7000); desfazer.disabled = false; }
   };
-  campo.focus();
+  if (cancelar) cancelar.onclick = () => {
+    if (!grdReg.comMotivo) { aviso(SEM_FASE13, 7000); return; }
+    cancelar.disabled = true;
+    const f = el.querySelector("#ea-form");
+    f.innerHTML = `<div style="margin-top:8px;display:flex;flex-direction:column;gap:4px">
+        <label for="ea-motivo">Justificativa do cancelamento da GRD ${padGrd(n)} (obrigatória)</label>
+        <textarea id="ea-motivo" rows="3" maxlength="500" style="width:100%;box-sizing:border-box" placeholder="Ex.: GRD emitida em duplicidade com a 00481; documentos reenviados nela."></textarea></div>
+      <div class="linha" style="align-items:center;gap:10px;margin-top:6px"><button class="btn primario" id="ea-ok" disabled>${ico("cross")}Confirmar cancelamento</button>
+        <button class="btn" id="ea-voltar">Voltar</button><span class="mudo" id="ea-conta">0/500 • mínimo 5 caracteres</span></div>`;
+    const campo = f.querySelector("#ea-motivo"), b = f.querySelector("#ea-ok");
+    campo.oninput = () => { const k = campo.value.trim().length; f.querySelector("#ea-conta").textContent = `${k}/500${k < 5 ? " • mínimo 5 caracteres" : ""}`; b.disabled = k < 5; };
+    f.querySelector("#ea-voltar").onclick = () => { f.innerHTML = ""; cancelar.disabled = false; };
+    b.onclick = async () => {
+      const motivo = campo.value.trim();
+      if (motivo.length < 5) { aviso("Informe a justificativa do cancelamento (mínimo 5 caracteres)."); campo.focus(); return; }
+      b.disabled = true;
+      try {
+        if (r) await api("PATCH", `/rest/v1/grd_registro?numero=eq.${n}`, { situacao: "Cancelada", motivo_cancelamento: motivo }, "return=minimal");
+        else {
+          const d = String(info?.disciplina || "").toUpperCase(), dt = String(info?.data || "").slice(0, 10);
+          await api("POST", "/rest/v1/grd_registro", [{ numero: n, disciplina: DISC_GRD.includes(d) ? d : "", data_emissao: /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : null,
+            descricao: String(info?.descricao || "").slice(0, 300), situacao: "Cancelada", motivo_cancelamento: motivo }], "return=minimal");
+        }
+        await carregarGrdReg(); aviso(`GRD ${padGrd(n)} marcada como cancelada.`); aoMudar(n);
+      } catch (e) { aviso(erroGrdReg(e), 7000); b.disabled = false; }
+    };
+    campo.focus(); f.scrollIntoView({ block: "nearest" });
+  };
 }
 
 function desenharEmissoes() {
   comSecao("Emissões", "emissoes", "Controle de emissões", "Numeração única • Elétrica e Instrumentação • sequência contínua, sem reinício anual", (m) => {
     const n = (v) => (Array.isArray(v) ? v.length : v);
-    let aba = "Numerações", grdSel = null;
-    grdReg.estado = "nao-carregado";   // a cada abertura da área, relê o registro da nuvem
+    let aba = "Numerações", grdSel = null, pagAtual = 0;
+    grdReg.estado = "carregando";   // a cada abertura da área, relê o registro da nuvem (todas as abas mostram as canceladas)
     $("conteudo").innerHTML = `<div class="pagina" style="gap:8px">
       ${secao("Controle de emissões", "Numeração única • Elétrica e Instrumentação • sequência contínua, sem reinício anual", recarregarBtn)}
       <div class="mudo">${esc(m.note || "")}</div>
@@ -3192,16 +3222,24 @@ function desenharEmissoes() {
       </div>
       <div class="linha pend-ajustes" id="e-reg-barra" hidden></div>
       <div class="superficie pend-painel" id="e-reg-painel" hidden></div>
-      ${contagemLinha("Emissoes")}${corpoTabela}</div>`;
-    const painelReg = $("e-reg-painel");
+      ${contagemLinha("Emissoes")}<div class="tabela-caixa" id="caixa"></div>
+      <div class="superficie" id="e-acoes" hidden style="padding:8px 12px"></div><pre class="detalhe" id="detalhe"></pre></div>`;
+    const painelReg = $("e-reg-painel"), acoesEl = $("e-acoes");
+    // Depois de cancelar ou desfazer: redesenha a mesma página da tabela e mantém a GRD à vista.
+    const depoisDeMudar = (num) => {
+      grdSel = null; aplicar(pagAtual);
+      if (aba === "Registro de GRDs") barraReg();
+      acoesGrdLinha(acoesEl, num, null, depoisDeMudar);
+    };
+    const acoes = (num, info) => acoesGrdLinha(acoesEl, num, info, depoisDeMudar);
+    carregarGrdReg().then(() => { if (acoesEl.isConnected) aplicar(pagAtual); });
     // Barra do registro: registrar, editar, marcar utilizada, copiar caminho, excluir, marcar as que já estão na base.
     const barraReg = () => {
       const est = grdReg.estado, ok = est === "ok", g = grdSel, pode = podeRegistrarGrd();
       const naBase = grdsNaBase(), marcaveis = grdReg.itens.filter((x) => x.situacao === "Emitida" && naBase.has(x.numero));
       $("e-reg-barra").innerHTML = (pode ? `<button class="btn primario" id="gr-novo" ${ok ? "" : "disabled"}>${ico("plus")}Registrar GRD</button>
         <button class="btn" id="gr-editar" ${ok && g ? "" : "disabled"}>Editar</button>
-        <button class="btn" id="gr-usar" ${ok && g && g.situacao !== "Cancelada" ? "" : "disabled"}>${g && g.situacao === "Utilizada" ? "Voltar para emitida" : "Marcar como utilizada"}</button>
-        <button class="btn" id="gr-cancelada" ${ok && g ? "" : "disabled"}>${g && g.situacao === "Cancelada" ? "Desfazer cancelamento" : ico("cross") + "Marcar como cancelada"}</button>` : "")
+        <button class="btn" id="gr-usar" ${ok && g && g.situacao !== "Cancelada" ? "" : "disabled"}>${g && g.situacao === "Utilizada" ? "Voltar para emitida" : "Marcar como utilizada"}</button>` : "")
         + `<button class="btn" id="gr-copiar" ${g && g.caminho ? "" : "disabled"}>Copiar caminho</button>`
         + (podeExcluirGrd() ? `<button class="btn" id="gr-excluir" ${ok && g ? "" : "disabled"}>${ico("cross")}Excluir</button>` : "")
         + (pode && marcaveis.length ? `<button class="btn" id="gr-auto" title="GRDs registradas como Emitida que já aparecem na base consolidada">Marcar ${fmt(marcaveis.length)} já na base como utilizadas</button>` : "")
@@ -3215,15 +3253,6 @@ function desenharEmissoes() {
       const mudar = async (b, fn, msg) => { b.disabled = true; try { await fn(); await carregarGrdReg(); aviso(msg); recarregar(); } catch (e) { aviso(erroGrdReg(e), 7000); b.disabled = false; } };
       ligar("gr-usar", () => { const nova = g.situacao === "Utilizada" ? "Emitida" : "Utilizada";
         mudar($("gr-usar"), () => api("PATCH", `/rest/v1/grd_registro?numero=eq.${Number(g.numero)}`, { situacao: nova }, "return=minimal"), `GRD ${padGrd(g.numero)}: ${nova}.`); });
-      ligar("gr-cancelada", () => {
-        if (g.situacao === "Cancelada") {
-          if (confirm(`Desfazer o cancelamento da GRD ${padGrd(g.numero)}? Ela volta para "Emitida" e a justificativa é apagada.${g.motivo_cancelamento ? `\n\nJustificativa atual: ${g.motivo_cancelamento}` : ""}`))
-            mudar($("gr-cancelada"), () => api("PATCH", `/rest/v1/grd_registro?numero=eq.${Number(g.numero)}`, { situacao: "Emitida" }, "return=minimal"), `GRD ${padGrd(g.numero)}: cancelamento desfeito (Emitida).`);
-          return;
-        }
-        if (!grdReg.comMotivo) { aviso(SEM_FASE13, 7000); return; }
-        cancelarGrd(painelReg, g, recarregar);
-      });
       ligar("gr-excluir", () => { if (confirm(`Excluir o registro da GRD ${padGrd(g.numero)}? Vale para toda a equipe e não dá para desfazer.`))
         mudar($("gr-excluir"), () => api("DELETE", `/rest/v1/grd_registro?numero=eq.${Number(g.numero)}`), `Registro da GRD ${padGrd(g.numero)} excluído.`); });
       ligar("gr-auto", () => { if (confirm(`Marcar como utilizadas ${marcaveis.length} GRD(s) registradas como Emitida que já aparecem na base?\n\n${marcaveis.slice(0, 30).map((x) => padGrd(x.numero)).join(", ")}${marcaveis.length > 30 ? " …" : ""}`))
@@ -3240,6 +3269,7 @@ function desenharEmissoes() {
           [x.situacao === "Cancelada" ? x.motivo_cancelamento || "—" : ""]],
         pag, aplicarRegistro, (x) => {
           grdSel = x; barraReg();
+          acoes(x?.numero, x && { disciplina: x.disciplina, data: x.data_emissao, descricao: x.descricao });
           $("detalhe").textContent = x ? `GRD ${padGrd(x.numero)} | ${x.situacao} | ${x.disciplina || "—"} | Emissão: ${dataBr(x.data_emissao) || "—"}${nfRegistro(x) ? ` | NF ${nfRegistro(x)}` : ""}\n`
             + `Descrição: ${x.descricao || "—"}\nCaminho: ${x.caminho || "—"}\nObservação: ${x.observacao || "—"}\n`
             + (x.situacao === "Cancelada" ? `Justificativa do cancelamento: ${x.motivo_cancelamento || "— (cancelada antes da justificativa obrigatória)"} • cancelada por ${x.situacao_por || "—"} em ${quandoLocal(x.situacao_em)}\n` : "")
@@ -3247,8 +3277,11 @@ function desenharEmissoes() {
             + `\nNa base consolidada: ${naBase.has(x.numero) ? "sim" : "não"}` : "Selecione uma GRD.";
         });
     };
+    const cancelada = (num) => grdReg.itens.find((x) => x.numero === Number(num) && x.situacao === "Cancelada");
+    const linhaCancelada = (num) => { const c = cancelada(num); return c ? `\nCANCELADA — ${c.motivo_cancelamento || "sem justificativa registrada"} (por ${c.situacao_por || "—"} em ${quandoLocal(c.situacao_em)})` : ""; };
     const aplicar = (pag = 0) => {
       const tm = dobrar($("e-termo").value.trim());
+      pagAtual = pag; acoesEl.hidden = true; acoesEl.innerHTML = "";
       $("e-sit-rot").hidden = aba !== "Numerações";
       $("e-rsit-rot").hidden = $("e-reg-barra").hidden = aba !== "Registro de GRDs";
       if (aba !== "Registro de GRDs") { painelReg.hidden = true; painelReg.innerHTML = ""; }
@@ -3264,14 +3297,20 @@ function desenharEmissoes() {
         const lista = (m.entries || []).filter((x) => (s === "Todas" || x.state === s) && (!tm || dobrar([padGrd(x.number), x.state, x.discipline, x.origin, x.emission_date, x.reference].join(" ")).includes(tm)));
         $("contagem").textContent = `${fmt(lista.length)} números | Maior numeração utilizada: ${padGrd(m.max_used)}`;
         tabela(["GRD", "Nota fiscal", "Situação", "Disciplina", "Origem", "Data emissão", "Registrada em", "Referência"], lista,
-          (x) => [[padGrd(x.number)], [nfDaGrd(x.number)], [x.state, 1], [x.discipline], [x.origin], [x.emission_date ?? ""], [quando(x.observed_at)], [x.reference ?? ""]],
-          pag, aplicar, (x) => ($("detalhe").textContent = x ? `GRD ${padGrd(x.number)} | ${x.state} | ${x.discipline || "—"}\nOrigem: ${x.origin || "—"}  •  Emissão: ${x.emission_date || "—"}\nReferência: ${x.reference || "—"}` : "Selecione um número."));
+          (x) => [[padGrd(x.number)], [nfDaGrd(x.number)], [cancelada(x.number) ? "CANCELADA" : x.state, 1], [x.discipline], [x.origin], [x.emission_date ?? ""], [quando(x.observed_at)], [x.reference ?? ""]],
+          pag, aplicar, (x) => {
+            acoes(x?.number, x && { disciplina: x.discipline, data: x.emission_date, descricao: x.reference });
+            $("detalhe").textContent = x ? `GRD ${padGrd(x.number)} | ${x.state} | ${x.discipline || "—"}\nOrigem: ${x.origin || "—"}  •  Emissão: ${x.emission_date || "—"}\nReferência: ${x.reference || "—"}${linhaCancelada(x.number)}` : "Selecione um número.";
+          });
       } else {
         const lista = (m.history || []).filter((r) => !tm || dobrar([padGrd(r[0]), ...r.slice(1)].join(" ")).includes(tm));
         $("contagem").textContent = `${fmt(lista.length)} evento(s) de emissão`;
         tabela(["GRD", "Nota fiscal", "Evento", "Disciplina", "Registrada em", "Data emissão", "Referência"], lista,
           (r) => [[padGrd(r[0])], [nfDaGrd(r[0])], [r[1]], [r[2]], [quando(r[3])], [r[4] ?? ""], [r[5] ?? ""]],
-          pag, aplicar, (r) => ($("detalhe").textContent = r ? `GRD ${padGrd(r[0])} | ${r[1]}\n${r[5] || ""}` : "Selecione um evento."));
+          pag, aplicar, (r) => {
+            acoes(r?.[0], r && { disciplina: r[2], data: r[4], descricao: r[5] });
+            $("detalhe").textContent = r ? `GRD ${padGrd(r[0])} | ${r[1]}\n${r[5] || ""}${linhaCancelada(r[0])}` : "Selecione um evento.";
+          });
       }
     };
     $("conteudo").querySelectorAll(".aba-btn").forEach((b) => (b.onclick = () => {
