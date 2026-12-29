@@ -2355,6 +2355,8 @@ function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = f
   };
   const aplicar = (pag = 0) => {
     const tm = dobrar($("c-termo").value.trim()), g = $("c-grd").value.trim().replace(/^0+/, "");
+    // "GRD-00521", "GRD 521" ou "GRD-00521-2026" na pesquisa: a base guarda só o número.
+    const gTermo = /^grd[\s_.:-]*0*(\d{1,7})(?:\s*[-\/_]\s*(?:20)?\d{2})?$/.exec(tm)?.[1];
     const d = $("c-disc").value, s = $("c-status").value, a = $("c-atual").value, conf = $("c-conf").checked;
     const ur = $("c-ultrev").checked, ue = $("c-ultenvio").checked;
     const nfBusca = $("c-nf").value.trim().replace(/^NF\s*[-:]?\s*/i, "").replace(/\./g, ""), soNf = $("c-sonf").checked;
@@ -2363,7 +2365,8 @@ function desenharConsulta({ termo = "", status = "", grd = "", nf = "", soNf = f
       && (!soNf || nfDe(r)) && (!nfBusca || nfDe(r).includes(nfBusca))
       && (conf || !r.conflict) && (d === "Todas" || r.raw[7] === d) && (s === "Todos" || r.per_grd === s) && (a === "Todos" || r.latest === a)
       && (!g || String(r.raw[2]).split(",").some((x) => x.trim().replace(/^0+/, "") === g))
-      && (!tm || dobrar(r.raw[0]).includes(tm) || dobrar(r.tag).includes(tm) || dobrar(r.raw[5]).includes(tm) || dobrar(r.raw[2]).includes(tm) || (nfDe(r) && nfDe(r).includes(tm))));
+      && (!tm || dobrar(r.raw[0]).includes(tm) || dobrar(r.tag).includes(tm) || dobrar(r.raw[5]).includes(tm) || dobrar(r.raw[2]).includes(tm) || (nfDe(r) && nfDe(r).includes(tm))
+        || (gTermo && String(r.raw[2]).split(",").some((x) => x.trim().replace(/^0+/, "") === gTermo))));
     const nfs = new Set(lista.map(nfDe).filter(Boolean));
     const extra = (nfBusca || soNf ? ` • ${fmt(nfs.size)} nota(s) fiscal(is)` : "") + (ur ? " • Últimas REV" + (sel.ambiguas.size ? ` • ${fmt(sel.ambiguas.size)} taxonomia(s) com REV ambígua na base` : "") : "")
       + (ue ? " • Último envio (GRD mais recente)" : "");
